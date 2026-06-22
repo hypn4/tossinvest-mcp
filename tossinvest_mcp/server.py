@@ -1,6 +1,6 @@
 """핀(pin)된 OpenAPI 스펙으로부터 FastMCP 서버를 조립한다.
 
-`spec/openapi.json`(v1.0.3) 한 개가 문서이자 툴 생성 엔진이다.
+`spec/openapi.json`(v1.1.1) 한 개가 문서이자 툴 생성 엔진이다.
 `FastMCP.from_openapi()` 의 기본 매핑(모든 라우트 -> Tool)을 사용하되,
 `/oauth2/token` 은 인증 계층(ClientCredentialsAuth)이 담당하므로 툴에서 제외한다.
 """

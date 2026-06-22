@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "토스증권 Open API",
-    "version": "1.0.3"
+    "version": "1.1.1"
   },
   "servers": [
     {
@@ -45,7 +45,7 @@
     },
     {
       "name": "Order History",
-      "description": "제출한 주문의 처리 상태와 체결 내역을 조회하는 그룹입니다. `status` 파라미터로 라이프사이클 그룹(현재 진행 중 주문 `OPEN`)을 선택해 주문 목록을 조회하고, 개별 `orderId`로 모든 상태의 주문 상세를 조회할 수 있습니다. 상세 조회는 부분 체결 내역 등 주문 단위 정보를 포함합니다. 호출 시 `X-Tossinvest-Account` 헤더가 필요합니다."
+      "description": "제출한 주문의 처리 상태와 체결 내역을 조회하는 그룹입니다. `status` 파라미터로 라이프사이클 그룹(현재 진행 중 주문 `OPEN`, 종료된 주문 `CLOSED`)을 선택해 주문 목록을 조회하고, 개별 `orderId`로 모든 상태의 주문 상세를 조회할 수 있습니다. 상세 조회는 부분 체결 내역 등 주문 단위 정보를 포함합니다. 호출 시 `X-Tossinvest-Account` 헤더가 필요합니다."
     },
     {
       "name": "Order Info",
@@ -2183,7 +2183,7 @@
           "Order History"
         ],
         "summary": "주문 목록 조회",
-        "description": "주문 목록을 조회합니다.\nstatus 파라미터로 주문 상태를 필터링합니다.\n\n**지원하는 status 값:**\n- 진행 중 주문: `OPEN` -- PENDING, PARTIAL_FILLED, PENDING_CANCEL, PENDING_REPLACE 상태의 주문을 반환\n- 종료된 주문: `CLOSED` -- 현재 호출 시 `400 closed-not-supported` 를 반환합니다.\n\nsymbol을 지정하면 해당 종목의 주문만 필터링하여 반환합니다.\n\n**페이징 동작:**\n- `status=OPEN`: 모든 대기 중 주문을 전량 반환합니다. `limit`, `cursor` 는 무시되며, `from`/`to` 만 주문 생성일(`orderedAt`, KST 기준) 범위 필터로 적용됩니다 (미지정 시 전체 기간).\n- `status=CLOSED`: 미지원. `cursor`, `limit`, `from`, `to` 파라미터는 현재 효과가 없습니다.\n\n**Rate Limits Group**: `ORDER_HISTORY`\n",
+        "description": "주문 목록을 조회합니다.\nstatus 파라미터로 주문 상태를 필터링합니다.\n\n**지원하는 status 값:**\n- 진행 중 주문: `OPEN` -- PENDING, PARTIAL_FILLED, PENDING_CANCEL, PENDING_REPLACE 상태의 주문을 반환\n- 종료된 주문: `CLOSED` -- FILLED, CANCELED, REJECTED, REPLACED 등 종료 상태 주문을 반환합니다.\n\nsymbol을 지정하면 해당 종목의 주문만 필터링하여 반환합니다.\n\n**페이징 동작:**\n- `status=OPEN`: 모든 대기 중 주문을 전량 반환합니다. `limit`, `cursor` 는 무시되며, `from`/`to` 만 주문 생성일(`orderedAt`, KST 기준) 범위 필터로 적용됩니다 (미지정 시 전체 기간).\n- `status=CLOSED`: `limit` (기본 20, 최대 100), `cursor`, `from`/`to` 파라미터 모두 적용됩니다.\n\n**Rate Limits Group**: `ORDER_HISTORY`\n",
         "operationId": "getOrders",
         "security": [
           {
@@ -2198,7 +2198,7 @@
             "name": "status",
             "in": "query",
             "required": true,
-            "description": "주문 라이프사이클 그룹 필터. 이 값은 각 주문의 세부 상태(`orders[].status`)를 **그룹화한 라벨**이며, `orders[].status` 와 값 체계가 다릅니다.\n\n- `OPEN`: 진행 중 주문 그룹 — `orders[].status` ∈ `{PENDING, PARTIAL_FILLED, PENDING_CANCEL, PENDING_REPLACE}`\n- `CLOSED`: 종료된 주문 그룹. 현재 호출 시 `400 closed-not-supported` 를 반환합니다.\n\n예: `status=OPEN` 을 요청하면 응답의 `orders[].status` 는 개별 주문에 따라 `PENDING`, `PARTIAL_FILLED`, `PENDING_CANCEL`, `PENDING_REPLACE` 중 하나로 내려옵니다.\n",
+            "description": "주문 라이프사이클 그룹 필터. 이 값은 각 주문의 세부 상태(`orders[].status`)를 **그룹화한 라벨**이며, `orders[].status` 와 값 체계가 다릅니다.\n\n- `OPEN`: 진행 중 주문 그룹 — `orders[].status` ∈ `{PENDING, PARTIAL_FILLED, PENDING_CANCEL, PENDING_REPLACE}`\n- `CLOSED`: 종료된 주문 그룹 — `orders[].status` ∈ `{FILLED, CANCELED, REJECTED, REPLACED, CANCEL_REJECTED, REPLACE_REJECTED, PARTIAL_FILLED}`\n\n예: `status=OPEN` 을 요청하면 응답의 `orders[].status` 는 개별 주문에 따라 `PENDING`, `PARTIAL_FILLED`, `PENDING_CANCEL`, `PENDING_REPLACE` 중 하나로 내려옵니다.\n",
             "schema": {
               "type": "string",
               "enum": [
@@ -2232,7 +2232,7 @@
             "name": "from",
             "in": "query",
             "required": false,
-            "description": "조회 시작일 (inclusive, KST 기준). 주문 생성 시간(`orderedAt`) 기준. 미지정 시 전체 기간.\n`status=CLOSED` 는 미지원이므로 현재 효과가 없습니다.\n",
+            "description": "조회 시작일 (inclusive, KST 기준). 주문 생성 시간(`orderedAt`) 기준. 미지정 시 전체 기간.\n",
             "schema": {
               "type": "string",
               "format": "date"
@@ -2243,7 +2243,7 @@
             "name": "to",
             "in": "query",
             "required": false,
-            "description": "조회 종료일 (inclusive, KST 기준). 주문 생성 시간(`orderedAt`) 기준. 미지정 시 전체 기간.\n`status=CLOSED` 는 미지원이므로 현재 효과가 없습니다.\n",
+            "description": "조회 종료일 (inclusive, KST 기준). 주문 생성 시간(`orderedAt`) 기준. 미지정 시 전체 기간.\n",
             "schema": {
               "type": "string",
               "format": "date"
@@ -2254,7 +2254,7 @@
             "name": "cursor",
             "in": "query",
             "required": false,
-            "description": "페이지네이션 커서. `OPEN` 에서는 무시되며, `CLOSED` 는 미지원이므로 현재 효과가 없습니다.\n",
+            "description": "페이지네이션 커서. `OPEN` 에서는 무시됩니다. `CLOSED` 에서는 다음 페이지 조회에 사용됩니다.\n",
             "schema": {
               "type": "string"
             }
@@ -2263,7 +2263,7 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "페이지 크기. `OPEN` 에서는 무시됩니다 (전량 반환).\n`CLOSED` 는 미지원이므로 현재 효과가 없습니다.\n",
+            "description": "페이지 크기. `OPEN` 에서는 무시됩니다 (전량 반환). `CLOSED` 에서는 적용됩니다 (기본 20, 최대 100).\n",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -2419,19 +2419,6 @@
                             "OPEN",
                             "CLOSED"
                           ]
-                        }
-                      }
-                    }
-                  },
-                  "closedNotSupported": {
-                    "summary": "CLOSED 상태 조회 미지원",
-                    "value": {
-                      "error": {
-                        "requestId": "01HXYZABCDEFG123456789",
-                        "code": "closed-not-supported",
-                        "message": "CLOSED 상태 조회는 아직 지원되지 않습니다.",
-                        "data": {
-                          "field": "status"
                         }
                       }
                     }
@@ -5074,8 +5061,7 @@
       "StockWarning": {
         "type": "object",
         "required": [
-          "warningType",
-          "exchange"
+          "warningType"
         ],
         "properties": {
           "warningType": {
@@ -5094,8 +5080,11 @@
             "example": "VI_STATIC"
           },
           "exchange": {
-            "type": "string",
-            "description": "거래소 코드 (KRX, NXT 등 물리적 거래소 단위). stocks API의 market(상장 시장 단위)과 추상화 수준이 다름",
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "거래소 코드 (KRX, NXT 등 물리적 거래소 단위). stocks API의 market(상장 시장 단위)과 추상화 수준이 다름. 거래소 무관 경고는 null",
             "example": "KRX"
           },
           "startDate": {
