@@ -1271,12 +1271,32 @@ def _cbar(ts: str, close: float = 10.0) -> dict[str, Any]:
     }
 
 
-def test_candle_cache_persists_closed_bars_across_instances(tmp_path: Any) -> None:
+@pytest.fixture
+def closing() -> Any:
+    """생성한 캐시/스토어를 테스트 종료 시 명시적으로 닫는다(SQLite 연결 누수 방지).
+
+    GC 폴백에 기대지 않는다: __del__ 을 두면 실제 누수를 잡던 ResourceWarning 트립와이어가
+    영구히 죽으므로, 소유자(테스트)가 명시적으로 해제한다.
+    """
+    created: list[Any] = []
+
+    def track(obj: Any) -> Any:
+        created.append(obj)
+        return obj
+
+    yield track
+    for obj in created:
+        obj.close()
+
+
+def test_candle_cache_persists_closed_bars_across_instances(
+    tmp_path: Any, closing: Any
+) -> None:
     db = str(tmp_path / "c.db")
     bars = [_cbar(f"2026-06-02T22:3{i}:00+09:00", close=10.0 + i) for i in range(3)]
-    c1 = CandleCache(db_path=db)
+    c1 = closing(CandleCache(db_path=db))
     c1.extend_candles("AAPL", "1m", bars)
-    c2 = CandleCache(db_path=db)  # 재시작 시뮬: 디스크에서 로드
+    c2 = closing(CandleCache(db_path=db))  # 재시작 시뮬: 디스크에서 로드
     assert c2.get_candles("AAPL", "1m") == bars
 
 
@@ -1286,24 +1306,26 @@ def test_candle_cache_db_none_stays_pure_dict() -> None:
     assert CandleCache().get_candles("AAPL", "1m") == []  # 인메모리 → 영속 안 됨
 
 
-def test_candle_cache_calendar_persists_with_wall_clock_ttl(tmp_path: Any) -> None:
+def test_candle_cache_calendar_persists_with_wall_clock_ttl(
+    tmp_path: Any, closing: Any
+) -> None:
     db = str(tmp_path / "c.db")
-    CandleCache(db_path=db, calendar_ttl=100.0).set_calendar(
+    closing(CandleCache(db_path=db, calendar_ttl=100.0)).set_calendar(
         "US", {"today": {"x": 1}}, now=1000.0
     )
-    c2 = CandleCache(db_path=db, calendar_ttl=100.0)
+    c2 = closing(CandleCache(db_path=db, calendar_ttl=100.0))
     assert c2.get_calendar("US", now=1050.0) == {
         "today": {"x": 1}
     }  # TTL 내, 디스크 로드
     assert c2.get_calendar("US", now=1200.0) is None  # TTL 만료
 
 
-def test_candle_cache_invalidate_clears_disk(tmp_path: Any) -> None:
+def test_candle_cache_invalidate_clears_disk(tmp_path: Any, closing: Any) -> None:
     db = str(tmp_path / "c.db")
-    c = CandleCache(db_path=db)
+    c = closing(CandleCache(db_path=db))
     c.extend_candles("AAPL", "1m", [_cbar("2026-06-02T22:30:00+09:00")])
     c.invalidate("AAPL", "1m")
-    assert CandleCache(db_path=db).get_candles("AAPL", "1m") == []
+    assert closing(CandleCache(db_path=db)).get_candles("AAPL", "1m") == []
 
 
 def test_candle_cache_corrupt_db_falls_back_to_memory(tmp_path: Any) -> None:
@@ -1314,15 +1336,31 @@ def test_candle_cache_corrupt_db_falls_back_to_memory(tmp_path: Any) -> None:
     assert len(c.get_candles("AAPL", "1m")) == 1  # 인메모리로 정상 동작
 
 
-def test_sqlite_store_prunes_by_retention(tmp_path: Any) -> None:
+def test_sqlite_store_prunes_by_retention(tmp_path: Any, closing: Any) -> None:
     from tossinvest_mcp.analytics import _SqliteStore
 
-    s = _SqliteStore(str(tmp_path / "c.db"), retention_seconds=10.0)
+    s = closing(_SqliteStore(str(tmp_path / "c.db"), retention_seconds=10.0))
     s.upsert_candles("AAPL", "1m", [_cbar("t_old")], now=1000.0)
     s.upsert_candles(
         "AAPL", "1m", [_cbar("t_new")], now=1100.0
     )  # fetched_at<1090 prune
     assert [b["timestamp"] for b in s.load_candles("AAPL", "1m")] == ["t_new"]
+
+
+def test_sqlite_store_close_releases_connection(tmp_path: Any) -> None:
+    import sqlite3
+
+    from tossinvest_mcp.analytics import _SqliteStore
+
+    s = _SqliteStore(str(tmp_path / "c.db"))
+    s.close()
+    s.close()  # idempotent
+    with pytest.raises(sqlite3.ProgrammingError):
+        s.load_candles("AAPL", "1m")  # 닫힌 연결 사용은 실패해야 한다
+
+
+def test_candle_cache_close_without_store_is_noop() -> None:
+    CandleCache().close()  # 인메모리 모드(연결 없음)에서도 안전
 
 
 def test_overlap_consistent_detects_readjustment() -> None:
@@ -1335,11 +1373,13 @@ def test_overlap_consistent_detects_readjustment() -> None:
     assert _overlap_consistent([], [_cbar("t2")]) is None
 
 
-async def test_fetch_candles_cached_invalidates_on_readjustment(tmp_path: Any) -> None:
+async def test_fetch_candles_cached_invalidates_on_readjustment(
+    tmp_path: Any, closing: Any
+) -> None:
     from tossinvest_mcp.analytics import _fetch_candles_cached
 
     db = str(tmp_path / "c.db")
-    stale = CandleCache(db_path=db)  # 이전 세션이 저장한(조정 전, close=10) 봉
+    stale = closing(CandleCache(db_path=db))  # 이전 세션이 저장한(조정 전, close=10) 봉
     stale.extend_candles(
         "AAPL",
         "1m",
@@ -1348,7 +1388,7 @@ async def test_fetch_candles_cached_invalidates_on_readjustment(tmp_path: Any) -
             _cbar("2026-06-02T22:31:00+09:00", close=10.0),
         ],
     )
-    cache = CandleCache(db_path=db)  # 새 세션: 디스크에서 로드
+    cache = closing(CandleCache(db_path=db))  # 새 세션: 디스크에서 로드
 
     def row(ts: str) -> dict[str, Any]:
         return {
@@ -1460,12 +1500,14 @@ async def test_fetch_candles_cached_invalidates_on_no_overlap_in_memory() -> Non
     assert all("T13:" in t or "T14:" in t for t in ts)  # fresh 기준 연속
 
 
-async def test_fetch_candles_cached_empty_fresh_preserves_cache(tmp_path: Any) -> None:
+async def test_fetch_candles_cached_empty_fresh_preserves_cache(
+    tmp_path: Any, closing: Any
+) -> None:
     # API 가 일시적으로 빈 응답(candles: [])을 줘도 영속 캐시를 파괴하지 않고 서빙해야 한다.
     from tossinvest_mcp.analytics import _fetch_candles_cached
 
     db = str(tmp_path / "c.db")
-    cache = CandleCache(db_path=db)
+    cache = closing(CandleCache(db_path=db))
     cache.extend_candles(
         "AAPL",
         "1m",
@@ -1487,4 +1529,6 @@ async def test_fetch_candles_cached_empty_fresh_preserves_cache(tmp_path: Any) -
     finally:
         await client.aclose()
     assert len(result) == 2  # 캐시 서빙(파괴 안 됨)
-    assert len(CandleCache(db_path=db).get_candles("AAPL", "1m")) == 2  # 디스크도 보존
+    assert (
+        len(closing(CandleCache(db_path=db)).get_candles("AAPL", "1m")) == 2
+    )  # 디스크도 보존

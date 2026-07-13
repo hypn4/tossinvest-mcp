@@ -571,9 +571,13 @@ class _SqliteStore:
         self, db_path: str, retention_seconds: float = _CANDLE_RETENTION
     ) -> None:
         self._conn = sqlite3.connect(db_path)
-        self._conn.execute("PRAGMA journal_mode=WAL")  # 다중 프로세스(여러 세션) 공존
-        self._conn.execute("PRAGMA busy_timeout=5000")
-        self._conn.executescript(_SCHEMA)  # 손상 파일이면 여기서 예외
+        try:
+            self._conn.execute("PRAGMA journal_mode=WAL")  # 다중 프로세스 공존
+            self._conn.execute("PRAGMA busy_timeout=5000")
+            self._conn.executescript(_SCHEMA)  # 손상 파일이면 여기서 예외
+        except Exception:
+            self._conn.close()  # connect 는 지연 성공 → 이후 실패 시 연결 누수 방지
+            raise
         self._retention = retention_seconds
 
     def load_candles(self, symbol: str, interval: str) -> list[dict[str, Any]]:
@@ -646,6 +650,10 @@ class _SqliteStore:
             (market, json.dumps(payload), now),
         )
         self._conn.commit()
+
+    def close(self) -> None:
+        """SQLite 연결을 닫는다(idempotent). GC 폴백에 기대지 않고 명시적으로 해제."""
+        self._conn.close()
 
 
 class CandleCache:
@@ -744,6 +752,11 @@ class CandleCache:
                 self._store.save_calendar(market, payload, now)
             except Exception as exc:
                 logger.warning("캘린더 캐시 영속 실패(%s): %s", market, exc)
+
+    def close(self) -> None:
+        """SQLite 연결을 닫는다. 인메모리 모드(db_path 미설정)면 no-op."""
+        if self._store is not None:
+            self._store.close()
 
 
 def _merge_for_lookback(
