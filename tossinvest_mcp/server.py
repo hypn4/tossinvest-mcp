@@ -1,6 +1,6 @@
 """핀(pin)된 OpenAPI 스펙으로부터 FastMCP 서버를 조립한다.
 
-`spec/openapi.json`(v1.1.1) 한 개가 문서이자 툴 생성 엔진이다.
+`spec/openapi.json` 한 개가 문서이자 툴 생성 엔진이다.
 `FastMCP.from_openapi()` 의 기본 매핑(모든 라우트 -> Tool)을 사용하되,
 `/oauth2/token` 은 인증 계층(ClientCredentialsAuth)이 담당하므로 툴에서 제외한다.
 """
@@ -36,9 +36,10 @@ def _packaged_spec_path() -> Path:
 _EXCLUDE_TOKEN = RouteMap(
     methods=["POST"], pattern=r"^/oauth2/token$", mcp_type=MCPType.EXCLUDE
 )
-# 주문 변경(생성/정정/취소)은 모두 POST /api/v1/orders... 경로. 거래 비활성 시 제외.
+# 거래 비활성 시 모든 변경(non-GET) 툴을 제외한다. 메서드 기준이라
+# 앞으로 추가되는 어떤 매매 경로도 자동으로 게이팅된다(_annotate_component 와 동일 기준).
 _EXCLUDE_TRADING = RouteMap(
-    methods=["POST"], pattern=r"^/api/v1/orders", mcp_type=MCPType.EXCLUDE
+    methods=["POST", "PUT", "PATCH", "DELETE"], mcp_type=MCPType.EXCLUDE
 )
 
 

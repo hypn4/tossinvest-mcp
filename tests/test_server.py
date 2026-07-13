@@ -10,7 +10,7 @@ from pydantic import SecretStr
 from tossinvest_mcp.config import Settings
 from tossinvest_mcp.server import build_server, load_spec
 
-# 거래 비활성(기본) 시 노출되는 읽기 전용 툴: 스펙 생성 17개 + 계산형 분석 3개 = 20개
+# 거래 비활성(기본) 시 노출되는 읽기 전용 툴: 스펙 생성 23개 + 계산형 분석 3개 = 26개
 READ_ONLY_TOOLS = {
     # Market Data
     "getOrderbook",
@@ -25,6 +25,12 @@ READ_ONLY_TOOLS = {
     "getExchangeRate",
     "getKrMarketCalendar",
     "getUsMarketCalendar",
+    # Ranking
+    "getRankings",
+    # Market Indicators
+    "getMarketIndicatorPrices",
+    "getMarketIndicatorCandles",
+    "getMarketIndicatorInvestorTrading",
     # Account / Asset
     "getAccounts",
     "getHoldings",
@@ -35,13 +41,23 @@ READ_ONLY_TOOLS = {
     "getBuyingPower",
     "getSellableQuantity",
     "getCommissions",
+    # Conditional Order History
+    "getConditionalOrders",
+    "getConditionalOrder",
     # 계산형 분석 툴(analytics.py)
     "analyze_indicators",
     "intraday_vwap",
     "get_market_signals",
 }
-# 거래 활성 시 추가로 노출되는 주문 변경 툴 3개
-TRADING_TOOLS = {"createOrder", "modifyOrder", "cancelOrder"}
+# 거래 활성 시 추가로 노출되는 주문/조건주문 변경 툴 6개
+TRADING_TOOLS = {
+    "createOrder",
+    "modifyOrder",
+    "cancelOrder",
+    "createConditionalOrder",
+    "modifyConditionalOrder",
+    "cancelConditionalOrder",
+}
 ALL_TOOLS = READ_ONLY_TOOLS | TRADING_TOOLS
 
 
@@ -70,7 +86,7 @@ async def test_default_is_read_only_tools() -> None:
         assert "issueOAuth2Token" not in names, "토큰 발급은 인증 계층 담당 -> 툴 제외"
         assert names.isdisjoint(TRADING_TOOLS), "기본은 읽기 전용 -> 주문 변경 툴 제외"
         assert names == READ_ONLY_TOOLS
-        assert len(names) == 20  # 스펙 생성 17 + 계산형 분석 3
+        assert len(names) == 26  # 스펙 생성 23 + 계산형 분석 3
     finally:
         await client.aclose()
 
@@ -82,7 +98,7 @@ async def test_enable_trading_exposes_all_tools() -> None:
         names = {t.name for t in await mcp.list_tools()}
         assert TRADING_TOOLS <= names, "거래 활성 시 주문 변경 툴 노출"
         assert names == ALL_TOOLS
-        assert len(names) == 23  # 읽기 전용 20 + 주문 변경 3
+        assert len(names) == 32  # 읽기 전용 26 + 주문/조건주문 변경 6
     finally:
         await client.aclose()
 

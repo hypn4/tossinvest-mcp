@@ -1,11 +1,12 @@
-토스증권 OpenAPI 는 제공하는 기능에 따라 다음 **네 가지 카테고리**로 분류됩니다.
+토스증권 OpenAPI 는 제공하는 기능에 따라 다음 **다섯 가지 카테고리**로 분류됩니다.
 
 - **인증 (Auth)** — OAuth 2.0 토큰 발급
-- **시세·종목 정보 (Market Data · Stock Info · Market Info)** — 시세, 종목 마스터, 환율, 장 운영 시간
+- **시세·종목 정보 (Market Data · Stock Info · Market Info · Market Indicators · Ranking)** — 시세, 종목 마스터, 환율, 장 운영 시간, 랭킹, 지수
 - **계좌·자산 (Account · Asset)** — 계좌 목록 및 보유 주식 조회
 - **주문 (Order · Order History · Order Info)** — 주문 생성·정정·취소, 주문 조회, 거래 가능 정보
+- **조건주문 (Conditional Order · Conditional Order History)** — 감시 조건 등록 시 자동 매매 (단일 · OCO · OTO)
 
-국내 및 미국 주식의 시세, 종목 정보, 환율, 장 운영 시간 등 시장 데이터를 조회할 수 있고, 본인 계좌의 보유 주식과 주문을 관리할 수 있습니다.
+국내 및 미국 주식의 시세, 종목 정보, 환율, 장 운영 시간 등 시장 데이터를 조회할 수 있고, 본인 계좌의 보유 주식과 주문·조건주문을 관리할 수 있습니다.
 
 ---
 
@@ -26,6 +27,8 @@
 - 매수 유의사항 (정리매매, 단기과열, 투자경고/위험, VI 발동, 신주인수권)
 - 환율 (KRW↔USD)
 - 장 운영 시간 (KRX·NXT 국내 캘린더, 미국 캘린더)
+- 랭킹 (거래대금·거래량·등락률 / 시장 전체·토스증권 체결 기준)
+- 지수 (국내 지수·국채 현재가, 캔들, 투자자별 매매대금)
 
 사용자 계좌와 무관한 정보이므로 **OAuth 2.0 토큰만으로 호출 가능**합니다.
 
@@ -44,7 +47,16 @@
 - 주문 조회 (대기중 / 종료) 및 상세 조회
 - 매수 가능 금액, 판매 가능 수량, 매매 수수료 조회
 
-**계좌·자산** 및 **주문** 카테고리는 OAuth 2.0 토큰에 더해 **계좌 식별 헤더 `X-Tossinvest-Account`** 를 함께 전달해야 합니다.
+### 조건주문
+
+지정한 가격에 도달하면 자동으로 매매(매수/매도) 주문을 생성하는 조건주문 API 입니다.
+
+- 조건주문 등록·수정·취소
+- 조건주문 조회 (진행 중 / 종료) 및 상세 조회
+- 타입: 단일(SINGLE) · OCO(One-Cancels-the-Other) · OTO(One-Triggers-the-Other)
+- 호가유형: 지정가(LIMIT) · 시장가(MARKET)
+
+**계좌·자산**, **주문**, **조건주문** 카테고리는 OAuth 2.0 토큰에 더해 **계좌 식별 헤더 `X-Tossinvest-Account`** 를 함께 전달해야 합니다.
 
 ### 연동 방식
 
@@ -89,6 +101,19 @@
 | `GET /api/v1/market-calendar/KR` | 국내 장 운영 정보 (KRX·NXT 세션별 시간) |
 | `GET /api/v1/market-calendar/US` | 해외 장 운영 정보 (데이마켓·프리·정규·애프터마켓) |
 
+#### Ranking — 주식 랭킹
+
+| 엔드포인트 | 설명 |
+|------|------|
+| `GET /api/v1/rankings` | 랭킹 조회 (거래대금·거래량·등락률 / 시장 전체·토스증권 체결 기준) |
+#### Market Indicators — 시장 지표
+
+| 엔드포인트 | 설명 |
+|------|------|
+| `GET /api/v1/market-indicators/prices` | 시장 지표 현재가 조회 (국내 지수·국채) |
+| `GET /api/v1/market-indicators/{symbol}/candles` | 시장 지표 캔들 차트 조회 (1분봉 · 일봉) |
+| `GET /api/v1/market-indicators/{symbol}/investor-trading` | 투자자별 매매대금 조회 (코스피·코스닥) |
+
 ### 계좌·자산
 
 #### Account — 계좌
@@ -128,13 +153,31 @@
 | `GET /api/v1/sellable-quantity` | 판매 가능 수량 조회 |
 | `GET /api/v1/commissions` | 매매 수수료 조회 (KR·US 시장별) |
 
+### 조건주문
+
+#### Conditional Order — 조건주문 (등록·수정·취소)
+
+| 엔드포인트 | 설명 |
+|------|------|
+| `POST /api/v1/conditional-orders` | 조건주문 등록 (SINGLE · OCO · OTO) |
+| `POST /api/v1/conditional-orders/{conditionalOrderId}/modify` | 조건주문 수정 |
+| `DELETE /api/v1/conditional-orders/{conditionalOrderId}` | 조건주문 취소 |
+
+#### Conditional Order History — 조건주문 조회
+
+| 엔드포인트 | 설명 |
+|------|------|
+| `GET /api/v1/conditional-orders` | 조건주문 목록 조회 (진행 중 `OPEN` / 종료 `CLOSED`) |
+| `GET /api/v1/conditional-orders/{conditionalOrderId}` | 조건주문 상세 조회 |
+
 ---
 
 ## 시작하기
 
 1. **클라이언트 등록** — 토스증권 WTS에 로그인 후 설정 > Open API 메뉴에 진입하여 `client_id` 와 `client_secret` 을 발급받습니다.
-2. **액세스 토큰 발급** — `POST /oauth2/token` 으로 Client Credentials Grant 방식의 access token 을 발급받습니다.
-3. **API 호출** — 발급받은 토큰을 `Authorization: Bearer {access_token}` 헤더에 담아 호출합니다. **계좌·자산** 및 **주문** 카테고리는 `X-Tossinvest-Account: {accountSeq}` 헤더도 함께 전달합니다.
+2. **허용 IP 등록** — 설정 > Open API 메뉴 하단의 **허용 IP 관리** 에서 API 호출을 허용할 IP 를 등록합니다. 등록된 허용 IP 목록에 없는 IP 에서의 호출은 403 으로 차단됩니다.
+3. **액세스 토큰 발급** — `POST /oauth2/token` 으로 Client Credentials Grant 방식의 access token 을 발급받습니다.
+4. **API 호출** — 발급받은 토큰을 `Authorization: Bearer {access_token}` 헤더에 담아 호출합니다. **계좌·자산**, **주문**, **조건주문** 카테고리는 `X-Tossinvest-Account: {accountSeq}` 헤더도 함께 전달합니다.
 
 ```bash
 # 1) 토큰 발급
@@ -171,9 +214,15 @@ curl -s 'https://openapi.tossinvest.com/api/v1/holdings' \
 | `MARKET_INFO` | 초당 최대 3회 | -- |
 | `MARKET_DATA` | 초당 최대 10회 | -- |
 | `MARKET_DATA_CHART` | 초당 최대 5회 | -- |
+| `RANKING` | 초당 최대 5회 | -- |
+| `MARKET_INDICATOR_PRICE` | 초당 최대 10회 | -- |
+| `MARKET_INDICATOR` | 초당 최대 10회 | -- |
+| `MARKET_INDICATOR_CHART` | 초당 최대 5회 | -- |
 | `ORDER` | 초당 최대 6회 | 09:00 ~ 09:10 KST: **초당 최대 3회** |
 | `ORDER_HISTORY` | 초당 최대 5회 | -- |
 | `ORDER_INFO` | 초당 최대 6회 | 09:00 ~ 09:10 KST: **초당 최대 3회** |
+| `CONDITIONAL_ORDER` | 초당 최대 5회 | -- |
+| `CONDITIONAL_ORDER_HISTORY` | 초당 최대 10회 | -- |
 
 - 위 한도는 운영 상황에 따라 사전 공지 없이 조정될 수 있으며, 현재 허용 한도는 응답 헤더 `X-RateLimit-Limit` 으로 확인할 수 있습니다.
 
@@ -214,7 +263,7 @@ curl -s 'https://openapi.tossinvest.com/api/v1/holdings' \
 }
 ```
 
-- `requestId` 는 응답 헤더 `X-Request-Id` 와 동일한 값입니다. CS 문의 시 첨부를 권장합니다. 일부 응답에서 requestId 가 누락된 경우, 응답 헤더의 `cf-ray` 값을 첨부해주세요.
+- `requestId` 는 응답 헤더 `X-Request-Id` 와 동일한 값입니다. CS 문의 시 첨부를 권장합니다. 일부 응답에서 requestId 가 누락된 경우, 응답 헤더의 `x-amz-cf-id` 값을 첨부해주세요.
 - `code` 는 에러 코드 (예: `invalid-tick-size`, `order-not-found`, `invalid-token`) 입니다.
 - `message` 는 에러와 관련된 메시지 입니다.
 - `data` 는 에러 해결 힌트로, 코드별로 포함 여부와 키 구조가 다릅니다.
@@ -224,6 +273,9 @@ curl -s 'https://openapi.tossinvest.com/api/v1/holdings' \
 | 400 BAD_REQUEST           | `invalid-request`                    | 요청이 유효하지 않습니다. 호가 유형·주문 방향·수량·금액·필수 파라미터 누락 등 다양한 사유가 있습니다. |
 | 400 BAD_REQUEST           | `confirm-high-value-required`        | 주문 생성/정정 시 주문 금액이 1억원 이상인데 `confirmHighValueOrder` 가 `true` 가 아닙니다. |
 | 400 BAD_REQUEST           | `account-header-required`            | `X-Tossinvest-Account` 헤더가 전달되지 않았습니다. |
+| 400 BAD_REQUEST           | `unsupported-ranking-duration`       | `TOP_GAINERS`·`TOP_LOSERS` 랭킹은 `duration=realtime` 을 지원하지 않습니다. |
+| 400 BAD_REQUEST           | `unsupported-symbol`                 | 시장 지표 심볼 카탈로그에서 지원하지 않는 심볼입니다. 투자자별 매매대금은 `KOSPI`·`KOSDAQ` 만 지원합니다. |
+| 400 BAD_REQUEST           | `unsupported-symbol`                 | 시장 지표에서 지원하지 않는 심볼입니다. |
 | 401 UNAUTHORIZED          | `invalid-token`                      | 토큰이 유효하지 않거나 형식이 잘못되었습니다. |
 | 401 UNAUTHORIZED          | `edge-blocked`                       | `Authorization` 헤더가 전달되지 않았습니다. |
 | 401 UNAUTHORIZED          | `expired-token`                      | 액세스 토큰이 만료되었습니다. |
@@ -235,12 +287,14 @@ curl -s 'https://openapi.tossinvest.com/api/v1/holdings' \
 | 404 NOT_FOUND             | `exchange-rate-not-found`            | 환율 정보를 찾을 수 없습니다. |
 | 404 NOT_FOUND             | `account-not-found`                  | `X-Tossinvest-Account` 헤더가 가리키는 계좌를 찾을 수 없습니다. |
 | 404 NOT_FOUND             | `order-not-found`                    | `orderId` 에 해당하는 주문을 찾을 수 없습니다. |
+| 404 NOT_FOUND             | `conditional-order-not-found`        | `conditionalOrderId`·`type` 에 해당하는 조건주문을 찾을 수 없습니다. |
 | 409 CONFLICT              | `request-in-progress`                | 동일 `clientOrderId` 에 대한 주문 생성 요청이 이미 처리 중입니다. |
 | 409 CONFLICT              | `already-filled`                     | 정정/취소 대상 주문이 이미 체결된 상태입니다. |
 | 409 CONFLICT              | `already-canceled`                   | 정정/취소 대상 주문이 이미 취소된 상태입니다. |
 | 409 CONFLICT              | `already-modified`                   | 정정/취소 대상 주문이 이미 정정된 상태입니다. |
 | 409 CONFLICT              | `already-rejected`                   | 정정/취소 대상 주문이 이미 거부된 상태입니다. |
 | 409 CONFLICT              | `already-processing`                 | 동일 주문에 대한 정정/취소가 이미 처리 중입니다. |
+| 415 UNSUPPORTED_MEDIA_TYPE | `unsupported-content-type`          | 지원하지 않는 `Content-Type` 입니다. 요청 본문은 `application/json` 을 사용해 주세요. |
 | 422 UNPROCESSABLE_ENTITY  | `insufficient-buying-power`          | 주문 가능 금액이 부족합니다. |
 | 422 UNPROCESSABLE_ENTITY  | `order-hours-closed`                 | 현재 주문(생성/정정/취소)을 접수할 수 없는 시간입니다. |
 | 422 UNPROCESSABLE_ENTITY  | `stock-restricted`                   | 해당 종목이 거래 제한 상태입니다. |
@@ -253,6 +307,12 @@ curl -s 'https://openapi.tossinvest.com/api/v1/holdings' \
 | 422 UNPROCESSABLE_ENTITY  | `amount-order-outside-regular-hours` | 금액 주문은 정규장에만 가능합니다. (US) |
 | 422 UNPROCESSABLE_ENTITY  | `modify-restricted`                  | 해당 주문은 정정이 제한되어 있습니다. |
 | 422 UNPROCESSABLE_ENTITY  | `cancel-restricted`                  | 해당 주문은 취소가 제한되어 있습니다. |
+| 422 UNPROCESSABLE_ENTITY  | `insufficient-sellable-quantity`     | 매도 가능 수량이 부족합니다. |
+| 422 UNPROCESSABLE_ENTITY  | `order-limit-exceeded`               | 주문 설정 한도를 초과했습니다. |
+| 422 UNPROCESSABLE_ENTITY  | `duplicate-conditional-order`        | 동일 종목에 이미 그룹 조건주문(OCO/OTO)이 있습니다. (OCO·OTO 는 종목당 1개 / SINGLE 은 제한 없음) |
+| 422 UNPROCESSABLE_ENTITY  | `condition-already-met`              | 설정한 가격이 이미 조건을 충족했습니다. 가격을 다시 설정해 주세요. |
+| 422 UNPROCESSABLE_ENTITY  | `idempotency-key-conflict`           | 동일 `clientOrderId` 로 내용이 다른 주문(주문 생성·조건주문)을 재요청했습니다. |
+| 422 UNPROCESSABLE_ENTITY  | `account-restricted`                 | 계좌 상태가 해당 주문을 허용하지 않습니다. (RIA·연금·종합매매 등) |
 | 429 TOO_MANY_REQUESTS     | `edge-rate-limit-exceeded`           | Rate limit 초당 요청 수를 초과했습니다. |
 | 429 TOO_MANY_REQUESTS     | `rate-limit-exceeded`                | Rate limit 초당 요청 수를 초과했습니다. |
 | 500 INTERNAL_SERVER_ERROR | `internal-error`                     | 서버 일시 장애. |
