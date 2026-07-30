@@ -15,8 +15,8 @@ wheels/
 .claude/
 .mcp.json
 
-# graphify 생성 산출물(코드에서 재생성)
-graphify-out/
+# CodeGraph 인덱스(코드에서 재생성)
+.codegraph/
 
 # 설계 문서(브레인스토밍 스펙 — 로컬 전용)
 docs/superpowers/
