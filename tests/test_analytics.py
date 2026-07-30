@@ -1186,6 +1186,15 @@ def test_error_detail_parses_envelope() -> None:
     assert "req-1" in detail
 
 
+def test_error_detail_falls_back_to_reference_id_header() -> None:
+    resp = httpx.Response(
+        400,
+        json={"error": {"code": "invalid-request", "message": "잘못된 요청"}},
+        headers={"referenceId": "ref-9"},
+    )
+    assert "ref-9" in _error_detail(resp)
+
+
 def test_error_detail_fallback_plain_body() -> None:
     detail = _error_detail(httpx.Response(500, text="oops"))
     assert "500" in detail and "oops" in detail

@@ -263,7 +263,7 @@ curl -s 'https://openapi.tossinvest.com/api/v1/holdings' \
 }
 ```
 
-- `requestId` 는 응답 헤더 `X-Request-Id` 와 동일한 값입니다. CS 문의 시 첨부를 권장합니다. 일부 응답에서 requestId 가 누락된 경우, 응답 헤더의 `x-amz-cf-id` 값을 첨부해주세요.
+- `requestId` 는 응답 헤더 `X-Request-Id` 와 동일한 값입니다. CS 문의 시 첨부를 권장합니다. 일부 응답에서 requestId 가 누락된 경우, 응답 헤더의 `referenceId` 또는 `x-amz-cf-id` 값을 첨부해주세요.
 - `code` 는 에러 코드 (예: `invalid-tick-size`, `order-not-found`, `invalid-token`) 입니다.
 - `message` 는 에러와 관련된 메시지 입니다.
 - `data` 는 에러 해결 힌트로, 코드별로 포함 여부와 키 구조가 다릅니다.

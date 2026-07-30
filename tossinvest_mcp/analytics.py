@@ -819,15 +819,21 @@ def _error_detail(resp: httpx.Response) -> str:
     """토스 에러 엔벨로프(ApiError{code,message,requestId})를 LLM 친화 메시지로.
 
     생성 툴(OpenAPITool)이 에러 바디를 노출하는 것과 일관되게, 분석 툴도 원인을 드러낸다.
+    바디에 requestId 가 없으면 overview.md 안내대로 응답 헤더 추적 ID로 폴백한다.
     """
     try:
         err = resp.json().get("error")
     except Exception:
         err = None
     if isinstance(err, dict):
+        rid = (
+            err.get("requestId")
+            or resp.headers.get("referenceId")
+            or resp.headers.get("x-amz-cf-id")
+        )
         return (
             f"토스 API {resp.status_code} [{err.get('code')}] "
-            f"{err.get('message')} (requestId={err.get('requestId')})"
+            f"{err.get('message')} (requestId={rid})"
         )
     return f"토스 API {resp.status_code}: {resp.text[:200]}"
 

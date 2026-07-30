@@ -5,7 +5,7 @@
 
 ## 고정 버전
 
-- **토스증권 Open API `v1.2.2`** (OpenAPI `3.1.0`)
+- **토스증권 Open API `v1.2.5`** (OpenAPI `3.1.0`)
 - 27 paths / 30 operations / 72 schemas, server `https://openapi.tossinvest.com`
 
 ## 파일과 원본 URL 매핑
