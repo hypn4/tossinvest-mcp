@@ -15,7 +15,7 @@ import json
 import logging
 import sqlite3
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Literal
 
 import httpx
@@ -329,8 +329,10 @@ def _minute_start(timestamp: Any) -> datetime:
 
 
 def _session_bars(candles: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """최근 세션 봉만 반환. 야간 갭(통상 step 의 5배 또는 30분 초과)을 세션 경계로 본다.
+    """최근 세션 분봉만 반환. 30분 초과 갭을 세션 경계로 본다.
 
+    분봉 간격을 표본에서 추정하면 희소 데이터의 야간 갭 자체가 기준 간격이 되어
+    전일 봉이 섞인다. 고정 임계를 사용하되, 장중 무거래 구간도 나뉠 수 있는 휴리스틱이다.
     KR 등 진짜 야간 갭이 있는 시장에서 동작한다. 거의 24시간 연속 거래되는 US 는 갭이
     없어 경계를 못 찾으므로(전체 반환), 이때는 _resolve_session 으로 정규장 시작을
     명시 앵커해야 한다(_select_session 참조).
@@ -338,11 +340,9 @@ def _session_bars(candles: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if len(candles) < 2:
         return candles
     times = [_parse_ts(c["timestamp"]) for c in candles]
-    deltas = [(times[i] - times[i - 1]).total_seconds() for i in range(1, len(times))]
-    step = sorted(deltas)[len(deltas) // 2]  # 중앙값 = 통상 1분 간격
     boundary = 0
     for i in range(1, len(times)):
-        if (times[i] - times[i - 1]).total_seconds() > max(step * 5, 1800):
+        if times[i] - times[i - 1] > timedelta(minutes=30):
             boundary = i
     return candles[boundary:]
 
@@ -943,12 +943,16 @@ async def _session_anchor(
     candles: list[dict[str, Any]],
     requested: str,
     cache: CandleCache | None = None,
+    *,
+    now: float | None = None,
 ) -> tuple[str | None, str | None, str | None, str | None]:
     """선택 세션 윈도를 시장 캘린더로 해석한다 → (start, end, name, active_name).
 
     US 종목만 캘린더 앵커. KR/결측/호출 실패 시 (None,None,None,None) → 호출자가 갭
     휴리스틱으로 폴백한다. 숫자가 섞인 티커는 종목 정보로 시장을 확인한다(예: KR 0101N0).
     cache 주입 시 market 별 TTL 로 캘린더를 재사용한다.
+    auto 는 최신 분봉의 소속 세션, 명시 세션은 현재 시각 이전에 시작한 최신 인스턴스다.
+    active_name 은 데이터 지연 여부와 무관하게 현재 시각 기준이다. now 는 epoch 초.
     """
     if not candles or symbol.isdigit():  # 기존 숫자형 KR 코드는 조회 없이 폴백
         return None, None, None, None
@@ -966,9 +970,8 @@ async def _session_anchor(
             for stock in stocks
         ):
             return None, None, None, None
-    now = (
-        time.time()
-    )  # wall-clock(캘린더 TTL은 재시작 후에도 유효해야 하므로 monotonic 아님)
+    now = time.time() if now is None else now
+    wall_clock = datetime.fromtimestamp(now, timezone.utc)
     cal = cache.get_calendar("US", now) if cache is not None else None
     if cal is None:
         try:
@@ -980,12 +983,21 @@ async def _session_anchor(
     windows = _session_windows(cal)
     latest_end = candles[-1]["timestamp"]
     # 경계에 끝나는 봉은 직전 세션 소속이다. 새 세션에 봉이 없는데 auto 가 넘어가지 않도록 한다.
-    chosen, _ = _resolve_session(windows, _minute_start(latest_end), requested)
-    # 활성 세션은 여전히 최신 데이터 시각 기준(선택된 봉의 세션과 다를 수 있다).
-    _, active = _resolve_session(windows, latest_end, "auto")
+    reference = _minute_start(latest_end) if requested == "auto" else wall_clock
+    chosen, _ = _resolve_session(windows, reference, requested)
+    # 지연 데이터나 아직 닫히지 않은 분봉의 종료 표기를 실제 현재 시각으로 오인하지 않는다.
+    _, active = _resolve_session(windows, wall_clock, "auto")
     if chosen is None:
         return None, None, None, active
     return chosen["start"], chosen["end"], chosen["name"], active
+
+
+def _session_in_progress(start: str | None, end: str | None, now: float) -> bool | None:
+    """같은 이름의 전일 세션과 구별하여 해당 [start, end) 인스턴스를 판정한다."""
+    if start is None or end is None:
+        return None
+    reference = datetime.fromtimestamp(now, timezone.utc)
+    return _parse_ts(start) <= reference < _parse_ts(end)
 
 
 # --- 등록 --------------------------------------------------------------------
@@ -1021,8 +1033,8 @@ def register_analytics(
         session: Annotated[
             Literal["auto", "day", "pre", "regular", "after"],
             Field(
-                description="1m 세션 선택: auto=현재 활성(없으면 직전) 세션, "
-                "day/pre/regular/after=US 데이/프리/정규/애프터마켓. interval=1m 에만 적용. "
+                description="1m 세션 선택: auto=최신 분봉이 속한 세션, "
+                "day/pre/regular/after=현재 시각 이전에 시작한 최신 US 해당 세션. interval=1m 에만 적용. "
                 "지표 대시보드는 롤링 윈도라 session 과 무관하게 동일하고, session.* 와 VWAP 만 선택 세션을 반영한다."
             ),
         ] = "auto",
@@ -1033,23 +1045,24 @@ def register_analytics(
 
         interval=1m 은 당일 세션 전체를 가져와 분석하고 `session`(session_start/
         bars_in_session/session_high/session_low/session_complete)을 함께 반환한다.
-        US 는 거의 24h 연속 거래라 갭으로 세션을 못 가르므로 시장 캘린더의 정규장 시작을
-        앵커하고(KR 은 야간 갭 휴리스틱), session_complete=False 면 윈도가 정규장 시작까지
+        US 는 거의 24h 연속 거래라 갭으로 세션을 못 가르므로 시장 캘린더의 선택 세션 시작을
+        앵커하고(KR 은 야간 갭 휴리스틱), session_complete=False 면 윈도가 세션 시작까지
         못 닿아 고저가 불완전함을 뜻한다. 표준 관례대로 지표 자체는 세션마다 리셋하지 않는
         롤링 윈도로 계산하므로(차트 플랫폼과 동일), 장중 실제 고저는 롤링 윈도의 range 가
         아니라 session_high/low 를 참조해야 한다.
         """
         if interval == "1m":
             candles = await _fetch_candles(client, symbol, "1m", _INTRADAY_BARS, cache)
+            now = time.time()
             start, end, name, active = await _session_anchor(
-                client, symbol, candles, session, cache
+                client, symbol, candles, session, cache, now=now
             )
             sess = session_context(candles, start, end)
             if sess is not None:
                 sess = {
                     "name": name,
                     **sess,
-                    "in_progress": (name == active) if name is not None else None,
+                    "in_progress": _session_in_progress(start, end, now),
                 }
             else:
                 sess = {
@@ -1059,7 +1072,7 @@ def register_analytics(
                     "session_high": None,
                     "session_low": None,
                     "session_complete": False,
-                    "in_progress": (name == active) if name is not None else None,
+                    "in_progress": _session_in_progress(start, end, now),
                 }
             return {
                 "symbol": symbol,
@@ -1078,8 +1091,9 @@ def register_analytics(
         session: Annotated[
             Literal["auto", "day", "pre", "regular", "after"],
             Field(
-                description="세션 선택: auto=현재 활성(없으면 직전) 세션, "
-                "day/pre/regular/after=US 데이/프리/정규/애프터마켓. VWAP 를 선택 세션 시작에 앵커한다."
+                description="세션 선택: auto=최신 분봉이 속한 세션, "
+                "day/pre/regular/after=현재 시각 이전에 시작한 최신 US 해당 세션. "
+                "해당 세션에 데이터가 없으면 이전 날짜 봉으로 대체하지 않는다."
             ),
         ] = "auto",
     ) -> dict[str, Any]:
@@ -1090,8 +1104,9 @@ def register_analytics(
         반영함을 뜻한다. active_session 은 현재 열린 세션(KR/폴백 시 null).
         """
         candles = await _fetch_candles(client, symbol, "1m", _INTRADAY_BARS, cache)
+        now = time.time()
         start, end, name, active = await _session_anchor(
-            client, symbol, candles, session, cache
+            client, symbol, candles, session, cache, now=now
         )
         res = compute_vwap(candles, start, end)
         out: dict[str, Any] = {
@@ -1102,7 +1117,7 @@ def register_analytics(
         }
         if res is not None:
             out.update(res)
-            out["in_progress"] = (name == active) if name is not None else None
+            out["in_progress"] = _session_in_progress(start, end, now)
         else:
             # candles 는 있으나 선택 세션 윈도에 봉이 0개(직전 인스턴스가 fetch 윈도 밖)면 name 이 잡힌다.
             # candles 자체가 없으면 name=None. 두 경우 모두 키 집합을 동일하게 유지한다.
@@ -1114,7 +1129,7 @@ def register_analytics(
                     "bars_in_session": 0,
                     "session_start": None,
                     "session_complete": False,
-                    "in_progress": (name == active) if name is not None else None,
+                    "in_progress": _session_in_progress(start, end, now),
                     "note": "선택 세션에 봉 없음(윈도 밖)"
                     if name is not None
                     else "데이터 없음",

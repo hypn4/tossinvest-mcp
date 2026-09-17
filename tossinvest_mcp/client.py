@@ -22,7 +22,8 @@ def build_client(settings: Settings) -> httpx.AsyncClient:
         client_id=settings.client_id,
         client_secret=settings.client_secret.get_secret_value(),
         timeout=settings.request_timeout,
-        # 토큰 발급(AUTH 5rps)도 429 재시도로 보호. 토큰 발급은 idempotent 이라 안전.
+        token_cache_path=settings.token_cache_path,
+        # 토큰 발급(AUTH 5rps)도 429 재시도로 보호. 재발급은 이전 토큰을 무효화한다.
         transport=RetryTransport(
             httpx.AsyncHTTPTransport(), max_retries=settings.max_retries
         ),

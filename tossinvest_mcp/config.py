@@ -62,6 +62,13 @@ class Settings(BaseSettings):
     )
 
     # --- 캐시 ---
+    token_cache_path: str | None = Field(
+        default=None,
+        min_length=1,
+        description="선택적 OAuth 토큰 공유용 SQLite 파일. 같은 자격증명을 사용하는 모든 "
+        "로컬 MCP 프로세스에 동일 경로를 지정해야 재발급 충돌을 방지한다. "
+        "access token 을 평문 저장하므로 사용자 전용 로컬 경로만 사용한다. 미설정 시 인메모리.",
+    )
     cache_db_path: str | None = Field(
         default=None,
         description="설정 시 닫힌 봉/시장 캘린더를 SQLite 파일에 보존해 서버 재시작 후에도 재사용한다"

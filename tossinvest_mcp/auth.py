@@ -9,11 +9,16 @@ Client Credentials 에는 맞지 않아 직접 구현한다.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
+import math
 import time
 from collections.abc import AsyncGenerator
 
 import httpx
+
+from tossinvest_mcp.token_cache import SharedTokenCache
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +32,8 @@ class ClientCredentialsAuth(httpx.Auth):
       `async_auth_flow` 재진입(재귀)이 발생하지 않는다.
     - 캐시 토큰이 로컬상 유효해도 서버가 401 을 주면(키 로테이션/시계 오차 등)
       **single-flight** 로 한 번 재발급 후 1회 재시도한다.
+    - token_cache_path 를 지정하면 같은 파일을 사용하는 로컬 프로세스끼리 토큰과
+      재발급 락을 공유한다. 미설정이면 기존 인메모리 방식(단일 서버용)을 유지한다.
     """
 
     def __init__(
@@ -39,6 +46,7 @@ class ClientCredentialsAuth(httpx.Auth):
         leeway: float = 60.0,
         fallback_ttl: float = 300.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        token_cache_path: str | None = None,
     ) -> None:
         self._token_url = token_url
         self._client_id = client_id
@@ -51,7 +59,15 @@ class ClientCredentialsAuth(httpx.Auth):
         self._transport = transport
         self._access_token: str | None = None
         self._expires_at: float = 0.0
+        self._expires_at_epoch: float = 0.0
         self._lock = asyncio.Lock()
+        self._token_cache: SharedTokenCache | None = None
+        if token_cache_path is not None:
+            # Neither raw credentials nor the endpoint are persisted as a cache key.
+            key = hashlib.sha256(
+                json.dumps([token_url, client_id, client_secret]).encode()
+            ).hexdigest()
+            self._token_cache = SharedTokenCache(token_cache_path, key)
 
     def _is_valid(self) -> bool:
         return (
@@ -60,6 +76,9 @@ class ClientCredentialsAuth(httpx.Auth):
         )
 
     async def _fetch_token(self) -> None:
+        # Count request latency against the TTL rather than extending token lifetime.
+        started = time.monotonic()
+        started_epoch = time.time()
         # 별도 클라이언트(auth 미부착)로 발급 -> 재귀 방지
         async with httpx.AsyncClient(
             timeout=self._timeout, transport=self._transport
@@ -75,9 +94,16 @@ class ClientCredentialsAuth(httpx.Auth):
             response.raise_for_status()
             payload = response.json()
 
-        self._access_token = payload["access_token"]
+        token = payload.get("access_token") if isinstance(payload, dict) else None
+        if not isinstance(token, str) or not token.strip():
+            raise ValueError("OAuth response must contain a nonempty access_token")
         expires_in = payload.get("expires_in")
-        if not isinstance(expires_in, (int, float)) or expires_in <= 0:
+        if (
+            not isinstance(expires_in, (int, float))
+            or isinstance(expires_in, bool)
+            or not math.isfinite(expires_in)
+            or expires_in <= 0
+        ):
             logger.warning(
                 "token response missing/invalid expires_in (%r); "
                 "falling back to %ss TTL",
@@ -85,10 +111,35 @@ class ClientCredentialsAuth(httpx.Auth):
                 self._fallback_ttl,
             )
             expires_in = self._fallback_ttl
-        self._expires_at = time.monotonic() + float(expires_in)
+        self._access_token = token
+        self._expires_at = started + float(expires_in)
+        self._expires_at_epoch = started_epoch + float(expires_in)
         logger.debug("issued new access token (expires_in=%ss)", expires_in)
 
+    async def _shared_token(self, previous: str | None = None) -> None:
+        """Called under the instance lock; the database lock coordinates other instances."""
+        assert self._token_cache is not None
+        async with self._token_cache.locked(timeout=max(1.0, self._timeout)) as lease:
+            cached = lease.read()
+            now = time.time()
+            if (
+                cached is not None
+                and cached[0] != previous
+                and now < cached[1] - self._leeway
+            ):
+                self._access_token, self._expires_at_epoch = cached
+                self._expires_at = time.monotonic() + cached[1] - now
+                return
+            await self._fetch_token()
+            assert self._access_token is not None
+            lease.store(self._access_token, self._expires_at_epoch)
+
     async def _ensure_token(self) -> None:
+        if self._token_cache is not None:
+            # Always read shared state: another process may have refreshed a locally valid token.
+            async with self._lock:
+                await self._shared_token()
+            return
         if self._is_valid():
             return
         async with self._lock:
@@ -99,6 +150,9 @@ class ClientCredentialsAuth(httpx.Auth):
         # single-flight: 내가 쓰던 토큰이 아직 캐시값과 같을 때만 재발급한다.
         # (대량 401 시 thundering herd 및 AUTH rate-limit 초과 방지)
         async with self._lock:
+            if self._token_cache is not None:
+                await self._shared_token(previous)
+                return
             if self._access_token == previous:
                 logger.warning("access token rejected (401); refreshing")
                 await self._fetch_token()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -132,9 +133,15 @@ async def test_auto_session_at_boundary_uses_session_of_latest_bar(symbol: str) 
     async with httpx.AsyncClient(
         base_url=BASE, transport=httpx.MockTransport(handler)
     ) as client:
-        result = await _session_anchor(client, symbol, [_bar(END, 20.0)], "auto")
+        result = await _session_anchor(
+            client,
+            symbol,
+            [_bar(END, 20.0)],
+            "auto",
+            now=datetime.fromisoformat(END).timestamp(),
+        )
     assert result[:3] == (START, END, "regularMarket")
-    # The clock at the bar end has moved to afterMarket, but that session has no bar yet.
+    # The fixed wall clock is at close; afterMarket is open but has no bar yet.
     assert result[3] == "afterMarket"
     assert paths[-1] == "/api/v1/market-calendar/US"
     assert ("/api/v1/stocks" in paths) is (symbol == "ABC123")

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -916,7 +917,14 @@ async def test_fetch_candles_cached_grows_lookback_across_calls() -> None:
     assert len(large) == 8 and n_large == 2  # 최신 1 + 역방향 1(과거 보충)
 
 
-async def test_analyze_indicators_1m_session_fields() -> None:
+@pytest.fixture
+def session_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Calendar fixtures describe June 3, not the machine's current date."""
+    epoch = datetime.fromisoformat("2026-06-03T10:04:00+09:00").timestamp()
+    monkeypatch.setattr("tossinvest_mcp.analytics.time.time", lambda: epoch)
+
+
+async def test_analyze_indicators_1m_session_fields(session_clock: None) -> None:
     from fastmcp import Client
     from tossinvest_mcp.server import build_server
 
@@ -965,14 +973,14 @@ async def test_analyze_indicators_1m_session_fields() -> None:
     finally:
         await client.aclose()
     assert d["requested_session"] == "regular"
-    assert d["active_session"] == "dayMarket"  # 최신봉 10:04 → 당일 데이마켓 활성
+    assert d["active_session"] == "dayMarket"  # 고정한 현재 시각 10:04 → 데이마켓
     assert d["session"]["name"] == "regularMarket"  # 선택 regular → 전일 정규장
     assert d["session"]["bars_in_session"] == 5  # 23:0x 정규장 봉 5개
     assert d["session"]["in_progress"] is False  # 선택(regular) != 활성(day)
     assert "trend" in d and "momentum" in d  # 지표부는 롤링 그대로
 
 
-async def test_intraday_vwap_session_param_anchors() -> None:
+async def test_intraday_vwap_session_param_anchors(session_clock: None) -> None:
     from fastmcp import Client
     from tossinvest_mcp.server import build_server
 
@@ -1052,7 +1060,9 @@ async def test_intraday_vwap_kr_falls_back() -> None:
     assert d["in_progress"] is None
 
 
-async def test_analyze_indicators_1m_empty_selected_session_consistent_shape() -> None:
+async def test_analyze_indicators_1m_empty_selected_session_consistent_shape(
+    session_clock: None,
+) -> None:
     from fastmcp import Client
     from tossinvest_mcp.server import build_server
 
@@ -1136,8 +1146,9 @@ async def test_session_anchor_us_resolves_and_caches() -> None:
     cache = CandleCache()
     candles = [_bar("2026-06-03T03:50:00+09:00")]  # 전일 정규장(22:30~05:00) 안
     try:
-        a = await _session_anchor(client, "AAPL", candles, "regular", cache)
-        b = await _session_anchor(client, "AAPL", candles, "regular", cache)
+        now = datetime.fromisoformat("2026-06-03T03:50:00+09:00").timestamp()
+        a = await _session_anchor(client, "AAPL", candles, "regular", cache, now=now)
+        b = await _session_anchor(client, "AAPL", candles, "regular", cache, now=now)
     finally:
         await client.aclose()
     assert a == b
@@ -1220,7 +1231,9 @@ async def test_result_raises_toolerror_with_message() -> None:
         await client.aclose()
 
 
-async def test_intraday_vwap_empty_selected_session_consistent_shape() -> None:
+async def test_intraday_vwap_empty_selected_session_consistent_shape(
+    session_clock: None,
+) -> None:
     from fastmcp import Client
     from tossinvest_mcp.server import build_server
 
