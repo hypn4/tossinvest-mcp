@@ -87,3 +87,48 @@ def test_marked_http_is_enabled_only_after_opt_in(monkeypatch):
 """)
     result = isolated_suite.runpytest_subprocess("-q", *arguments, timeout=30)
     result.assert_outcomes(passed=4 if arguments else 3, skipped=0 if arguments else 1)
+
+
+def test_offline_settings_ignore_ambient_environment_and_dotenv(
+    isolated_suite: pytest.Pytester,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sentinel = isolated_suite.path / "ambient-cache.db"
+    monkeypatch.setenv("TOSS_CACHE_DB_PATH", str(sentinel))
+    monkeypatch.setenv("TOSS_ENABLE_TRADING", "true")
+    monkeypatch.setenv(
+        "TOSS_TOKEN_CACHE_PATH", str(isolated_suite.path / "ambient-token.db")
+    )
+    (isolated_suite.path / ".env").write_text("TOSS_DEFAULT_ACCOUNT_SEQ=999\n")
+    isolated_suite.makepyfile("""
+from tossinvest_mcp.config import Settings
+
+def test_isolated():
+    settings = Settings(client_id='fake', client_secret='fake')
+    assert settings.cache_db_path is None
+    assert settings.token_cache_path is None
+    assert settings.enable_trading is False
+    assert settings.default_account_seq is None
+""")
+    result = isolated_suite.runpytest_subprocess("-q", timeout=30)
+    result.assert_outcomes(passed=1)
+    assert not sentinel.exists()
+
+
+def test_opted_in_e2e_retains_explicit_environment(
+    isolated_suite: pytest.Pytester,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TOSS_DEFAULT_ACCOUNT_SEQ", "123")
+    isolated_suite.makepyfile("""
+import pytest
+from tossinvest_mcp.config import Settings
+
+@pytest.mark.e2e
+def test_settings_only():
+    assert Settings(_env_file=None, client_id='fake', client_secret='fake').default_account_seq == 123
+""")
+    result = isolated_suite.runpytest_subprocess(
+        "-q", "--run-e2e", "-m", "e2e", timeout=30
+    )
+    result.assert_outcomes(passed=1)

@@ -1,93 +1,85 @@
-"""통합 검증: 툴 호출이 FastMCP -> 인증 -> 실제 HTTP 요청까지 올바르게 흐르는지.
+"""Settings -> real client/auth/retry/lifespan -> MCP -> schema-valid results.
 
-creds 없이 MockTransport 로 결정적으로 검증한다. 핵심은 "전역 기본 + 호출시 override"
-계좌 헤더 로직: 인자를 생략하면 클라이언트 기본값이 fall-through 되는지(빈 값으로
-덮어쓰지 않는지)를 HTTP 레벨에서 확인한다.
+Only the wire transport is mocked. Never replace build_client or suppress a
+failed MCP result in a successful-request integration test.
 """
 
 from __future__ import annotations
 
+from typing import Any
+
 import httpx
-from fastmcp import Client, FastMCP
+import pytest
+from fastmcp import Client
 
-from tossinvest_mcp.auth import ClientCredentialsAuth
-from tossinvest_mcp.server import build_server
-
-BASE = "https://openapi.tossinvest.com"
-DEFAULT_ACCOUNT = "42"
+from tests.factories import settings
+from tossinvest_mcp.server import build_server, load_spec
 
 
-def _build() -> tuple[FastMCP, list[httpx.Request], httpx.AsyncClient]:
-    captured: list[httpx.Request] = []
+async def test_owned_client_auth_account_defaults_overrides_and_restart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests: list[tuple[str, dict[str, str], dict[str, str]]] = []
+    tokens: list[str] = []
+    transports: list[httpx.MockTransport] = []
+    closed: list[httpx.MockTransport] = []
+    spec = load_spec()
+    holding_response = spec["paths"]["/api/v1/holdings"]["get"]["responses"]["200"][
+        "content"
+    ]["application/json"]["examples"]["emptyHoldings"]["value"]
+    price_response = spec["paths"]["/api/v1/prices"]["get"]["responses"]["200"][
+        "content"
+    ]["application/json"]["examples"]["krStock"]["value"]
 
-    def resource_handler(request: httpx.Request) -> httpx.Response:
-        captured.append(request)
-        return httpx.Response(200, json={"ok": True})
-
-    def token_handler(_request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth2/token":
+            assert b"client_id=test-id" in request.content
+            assert b"client_secret=test-secret" in request.content
+            token = f"test-token-{len(tokens) + 1}"
+            tokens.append(token)
+            return httpx.Response(200, json={"access_token": token, "expires_in": 3600})
+        requests.append(
+            (request.url.path, dict(request.headers), dict(request.url.params))
+        )
+        assert request.headers["Authorization"] == f"Bearer {tokens[-1]}"
         return httpx.Response(
             200,
-            json={"access_token": "T1", "token_type": "Bearer", "expires_in": 3600},
+            json=holding_response
+            if request.url.path == "/api/v1/holdings"
+            else price_response,
         )
 
-    auth = ClientCredentialsAuth(
-        token_url=f"{BASE}/oauth2/token",
-        client_id="x",
-        client_secret="y",
-        transport=httpx.MockTransport(token_handler),
-    )
-    http = httpx.AsyncClient(
-        base_url=BASE,
-        auth=auth,
-        headers={"X-Tossinvest-Account": DEFAULT_ACCOUNT},  # config 전역 기본
-        transport=httpx.MockTransport(resource_handler),
-    )
-    return build_server(client=http), captured, http
+    class ObservedTransport(httpx.MockTransport):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(handle)
+            transports.append(self)
 
+        async def aclose(self) -> None:
+            closed.append(self)
+            await super().aclose()
 
-async def test_tool_call_injects_bearer_and_query() -> None:
-    mcp, captured, http = _build()
-    try:
-        async with Client(mcp) as c:
-            # 응답 본문이 스펙 스키마와 다른 mock 이므로 출력검증은 무시; 요청만 검사
-            await c.call_tool("getPrices", {"symbols": "005930"}, raise_on_error=False)
-    finally:
-        await http.aclose()
-
-    req = captured[-1]
-    assert req.headers.get("Authorization") == "Bearer T1"
-    assert req.url.path == "/api/v1/prices"
-    assert req.url.params.get("symbols") == "005930"
-
-
-async def test_account_header_default_falls_through_when_omitted() -> None:
-    """핵심: accountSeq 인자를 생략하면 전역 기본값(42)이 그대로 전송되어야 한다."""
-    mcp, captured, http = _build()
-    try:
-        async with Client(mcp) as c:
-            await c.call_tool("getHoldings", {}, raise_on_error=False)
-    finally:
-        await http.aclose()
-
-    req = captured[-1]
-    assert req.url.path == "/api/v1/holdings"
-    assert req.headers.get("X-Tossinvest-Account") == DEFAULT_ACCOUNT, (
-        "생략 시 전역 기본 계좌 헤더가 fall-through 되어야 함 "
-        "(빈 값/누락으로 덮어쓰면 안 됨)"
-    )
-
-
-async def test_account_header_override_when_provided() -> None:
-    """인자로 주면 해당 호출만 다른 계좌로 override 되어야 한다."""
-    mcp, captured, http = _build()
-    try:
-        async with Client(mcp) as c:
-            # 스키마가 string 으로 보정되었으므로 호출자는 문자열 accountSeq 를 전달
-            await c.call_tool(
-                "getHoldings", {"X-Tossinvest-Account": "999"}, raise_on_error=False
-            )
-    finally:
-        await http.aclose()
-
-    req = captured[-1]
-    assert req.headers.get("X-Tossinvest-Account") == "999"
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", ObservedTransport)
+    mcp = build_server(settings(default_account_seq=42))
+    assert not transports  # Assembly must not allocate a network client.
+    for _ in range(2):
+        async with Client(mcp) as client:
+            assert not (
+                await client.call_tool("getPrices", {"symbols": "005930"})
+            ).is_error
+            assert not (await client.call_tool("getHoldings", {})).is_error
+            assert not (
+                await client.call_tool("getHoldings", {"X-Tossinvest-Account": "999"})
+            ).is_error
+            assert not (await client.call_tool("getHoldings", {})).is_error
+        latest = requests[-4:]
+        assert latest[0][0] == "/api/v1/prices"
+        assert latest[0][2] == {"symbols": "005930"}
+        assert [row[1]["x-tossinvest-account"] for row in latest] == [
+            "42",
+            "42",
+            "999",
+            "42",
+        ]
+    assert len(tokens) == 2  # Once per owned lifespan; not once per tool call.
+    assert len(transports) == 4  # Separate API and OAuth transports in each lifespan.
+    assert len(closed) == 4

@@ -1,15 +1,137 @@
-"""RetryTransport 정책 검증.
-
-핵심: 429 는 모든 메서드 재시도(거절=미실행), 5xx/네트워크는 안전 메서드(GET 등)만
-재시도하고 주문 변경 POST 는 절대 재시도하지 않는다(이중 주문 방지).
-"""
+"""Behavioral tests for retry."""
 
 from __future__ import annotations
+
+import asyncio
+import gzip
+from collections.abc import AsyncIterator
 
 import httpx
 import pytest
 
 from tossinvest_mcp.retry import RetryTransport
+
+
+class Body(httpx.AsyncByteStream):
+    def __init__(self, error: type[BaseException] | None = None) -> None:
+        self.error = error
+        self.closed = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield b'{"ok":'
+        if self.error is not None:
+            raise self.error("body interrupted")
+        yield b"true}"
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+@pytest.mark.parametrize(
+    "error", [httpx.ReadTimeout, httpx.ReadError, httpx.RemoteProtocolError]
+)
+async def test_body_failure_obeys_safe_method_retry_policy(
+    method: str, error: type[httpx.TransportError]
+) -> None:
+    streams: list[Body] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if streams:
+            assert streams[-1].closed
+        stream = Body(error if not streams else None)
+        streams.append(stream)
+        return httpx.Response(200, stream=stream)
+
+    transport = RetryTransport(httpx.MockTransport(handle), backoff_base=0)
+    async with httpx.AsyncClient(transport=transport) as client:
+        if method == "GET":
+            response = await client.request(method, "https://api.test/data")
+            assert response.json() == {"ok": True}
+        else:
+            with pytest.raises(error):
+                await client.request(
+                    method, "https://api.test/orders", json={"quantity": 1}
+                )
+    assert len(streams) == (2 if method == "GET" else 1)
+    assert all(stream.closed for stream in streams)
+
+
+async def test_body_retry_exhaustion_closes_every_failed_response() -> None:
+    streams: list[Body] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        stream = Body(httpx.ReadTimeout)
+        streams.append(stream)
+        return httpx.Response(200, stream=stream)
+
+    transport = RetryTransport(
+        httpx.MockTransport(handle), max_retries=2, backoff_base=0
+    )
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(httpx.ReadTimeout):
+            await client.get("https://api.test/data")
+    assert len(streams) == 3
+    assert all(stream.closed for stream in streams)
+
+
+async def test_body_cancellation_is_not_retried_and_closes_response() -> None:
+    streams: list[Body] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        stream = Body(asyncio.CancelledError)
+        streams.append(stream)
+        return httpx.Response(200, stream=stream)
+
+    transport = RetryTransport(httpx.MockTransport(handle))
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(asyncio.CancelledError):
+            await client.get("https://api.test/data")
+    assert len(streams) == 1
+    assert streams[0].closed
+
+
+@pytest.mark.parametrize("value", ["-1", "nan", "inf", "-inf", "invalid"])
+def test_invalid_retry_after_uses_bounded_backoff(value: str) -> None:
+    transport = RetryTransport(httpx.MockTransport(lambda request: httpx.Response(200)))
+    actual = transport._wait_for(httpx.Response(429, headers={"Retry-After": value}), 0)
+    assert actual == 0.5
+
+
+async def test_retry_after_delay_is_actually_used_before_next_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[float | str] = []
+
+    async def sleep(delay: float) -> None:
+        events.append(delay)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        events.append("request")
+        if len(events) == 1:
+            return httpx.Response(429, headers={"Retry-After": "120"})
+        return httpx.Response(200)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    transport = RetryTransport(httpx.MockTransport(handle))
+    async with httpx.AsyncClient(transport=transport) as client:
+        assert (await client.get("https://api.test/data")).status_code == 200
+    assert events == ["request", 120.0, "request"]
+
+
+async def test_buffered_compressed_body_is_decoded_exactly_once() -> None:
+    class Compressed(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield gzip.compress(b'{"ok":true}')
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"Content-Encoding": "gzip"}, stream=Compressed()
+        )
+
+    transport = RetryTransport(httpx.MockTransport(handle))
+    async with httpx.AsyncClient(transport=transport) as client:
+        assert (await client.get("https://api.test/data")).json() == {"ok": True}
 
 
 class _ScriptedTransport(httpx.AsyncBaseTransport):

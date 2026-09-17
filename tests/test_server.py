@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import httpx
-import pytest
 from fastmcp import Client, FastMCP
 from mcp.types import GetPromptResult, TextContent
 from pydantic import SecretStr
@@ -112,29 +111,15 @@ async def test_enable_trading_exposes_all_tools() -> None:
         await client.aclose()
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "getPrices",
-        "listStocks",
-        "getStockInvestorTrading",
-        "getStockProgramTrades",
-        "getStockShortSelling",
-        "getStockCreditTrades",
-        "getStockSecuritiesLending",
-    ],
-)
-async def test_read_tool_annotated_read_only(name: str) -> None:
-    client = _mock_client()
-    try:
-        tool = await build_server(client=client).get_tool(name)
-        assert tool is not None
-        ann = tool.annotations
-        assert ann is not None
-        assert ann.readOnlyHint is True
-        assert ann.destructiveHint is False
-    finally:
-        await client.aclose()
+async def test_all_read_tools_are_annotated_read_only() -> None:
+    async with _mock_client() as client:
+        for tool in await build_server(client=client).list_tools():
+            assert tool.name in READ_ONLY_TOOLS
+            ann = tool.annotations
+            assert ann is not None, tool.name
+            assert ann.readOnlyHint is True, tool.name
+            assert ann.destructiveHint is False, tool.name
+            assert ann.idempotentHint is True, tool.name
 
 
 async def test_order_tool_annotated_destructive() -> None:
@@ -148,19 +133,6 @@ async def test_order_tool_annotated_destructive() -> None:
         assert ann.destructiveHint is True
         assert ann.readOnlyHint is False
         assert ann.idempotentHint is False  # 이중주문 위험 -> 비멱등
-    finally:
-        await client.aclose()
-
-
-async def test_analytics_tool_annotated_read_only() -> None:
-    client = _mock_client()
-    try:
-        tool = await build_server(client=client).get_tool("analyze_indicators")
-        assert tool is not None
-        ann = tool.annotations
-        assert ann is not None
-        assert ann.readOnlyHint is True
-        assert ann.destructiveHint is False
     finally:
         await client.aclose()
 

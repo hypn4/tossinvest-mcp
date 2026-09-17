@@ -16,22 +16,8 @@ jobs:
     permissions:
       contents: read
 
-  build:
-    needs: validate
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0 # hatch-vcs 가 태그에서 버전을 읽으려면 전체 히스토리/태그 필요
-      - uses: astral-sh/setup-uv@v8.1.0
-      - run: uv build
-      - uses: actions/upload-artifact@v7
-        with:
-          name: dist
-          path: dist/
-
   pypi:
-    needs: build
+    needs: validate
     runs-on: ubuntu-latest
     environment:
       name: pypi

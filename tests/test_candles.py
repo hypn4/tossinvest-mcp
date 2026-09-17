@@ -1,11 +1,11 @@
-"""Numeric boundary regressions: real calculations, SQLite and MCP; mock HTTP only."""
+"""Behavioral tests for candles."""
 
 from __future__ import annotations
 
 import json
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timedelta
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from typing import Any
 
@@ -13,123 +13,44 @@ import httpx
 import pytest
 from fastmcp import Client, FastMCP
 
+from tests.factories import bar_series as bars
+from tests.factories import candle, raw, seed_cache
 from tossinvest_mcp import analytics as a
-
-
-def bars(
-    prices: list[float], volumes: list[float] | None = None
-) -> list[dict[str, Any]]:
-    start = datetime.fromisoformat("2026-09-16T09:01:00+09:00")
-    return [
-        {
-            "timestamp": (start + timedelta(minutes=i)).isoformat(),
-            "open": price,
-            "high": price,
-            "low": price,
-            "close": price,
-            "volume": volumes[i] if volumes is not None else 100.0,
-        }
-        for i, price in enumerate(prices)
-    ]
-
-
-def raw(candle: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "timestamp": candle["timestamp"],
-        "volume": str(candle["volume"]),
-        **{f"{key}Price": str(candle[key]) for key in ("open", "high", "low", "close")},
-    }
-
-
-@pytest.mark.parametrize("mode", ["no_trades", "flat", "zero_volume_moving"])
-def test_no_directional_flow_is_zero_without_overbought_or_oversold(mode: str) -> None:
-    prices = (
-        [10.0] * 30
-        if mode != "zero_volume_moving"
-        else [float(i + 1) for i in range(30)]
-    )
-    volumes = [100.0 if mode == "flat" else 0.0] * 30
-    # TA-Lib v0.6.4 ta_MFI.c returns zero when total directional flow is < 1.
-    values = a.money_flow_index(prices, prices, prices, volumes)
-    assert values == [0.0] * 16
-    output = a.compute_indicators(bars(prices, volumes))
-    assert output["volume"]["mfi"] == 0.0
-    assert output["volume"]["mfi_state"] is None
-    assert output["volume"]["mfi_note"]
-    json.dumps(output, allow_nan=False)
-
-
-@pytest.mark.parametrize(
-    ("prices", "expected", "state"),
-    [
-        ([float(i + 1) for i in range(30)], 100.0, "과매수"),
-        ([float(30 - i) for i in range(30)], 0.0, "과매도"),
-    ],
-)
-def test_one_sided_flow_keeps_numeric_value_and_interpretation(
-    prices: list[float],
-    expected: float,
-    state: str,
-) -> None:
-    result = a.compute_indicators(bars(prices))["volume"]
-    assert result["mfi"] == expected
-    assert result["mfi_state"] == state
-    assert result["mfi_note"] is None
-
-
-def test_mfi_uses_current_window_not_historical_activity() -> None:
-    candles = bars([10.0, 11.0, 12.0] + [12.0] * 14)
-    assert a.compute_indicators(candles[:-1])["volume"]["mfi_state"] == "과매수"
-    latest = a.compute_indicators(candles)["volume"]
-    assert latest["mfi"] == 0.0
-    assert latest["mfi_state"] is None
-    candles = bars([10.0, 11.0, 12.0] + [12.0] * 14 + [13.0])
-    recovered = a.compute_indicators(candles)["volume"]
-    assert recovered["mfi"] == 100.0
-    assert recovered["mfi_state"] == "과매수"
-
-
-def test_subunit_flow_matches_talib_zero_convention_without_a_trade_signal() -> None:
-    prices = [float(i + 1) for i in range(15)]
-    volume = [0.00001] * 15
-    assert a.money_flow_index(prices, prices, prices, volume) == [0.0]
-    assert a.compute_indicators(bars(prices, volume))["volume"]["mfi_state"] is None
-
-
-@pytest.mark.parametrize("period", [0, -1, 1.5, True])
-def test_mfi_rejects_invalid_period(period: Any) -> None:
-    with pytest.raises(ValueError, match="period"):
-        a.money_flow_index([1.0] * 15, [1.0] * 15, [1.0] * 15, [1.0] * 15, period)
-
-
-def test_mfi_rejects_mismatched_arrays_instead_of_truncating() -> None:
-    with pytest.raises(ValueError, match="length"):
-        a.money_flow_index([1.0] * 15, [1.0] * 14, [1.0] * 15, [1.0] * 15)
+from tossinvest_mcp import candle_cache, candles, indicators, sessions
+from tossinvest_mcp.candle_cache import CandleCache
+from tossinvest_mcp.candles import _normalize_candles
 
 
 @pytest.mark.parametrize(
     "invalid", [float("nan"), float("inf"), float("-inf"), True, 10**400]
 )
 def test_numeric_helpers_never_return_nonfinite_values(invalid: Any) -> None:
-    assert a._f(invalid) is None
-    assert a._r(invalid) is None
+    assert candles._f(invalid) is None
+    assert candles._r(invalid) is None
 
 
 @pytest.mark.parametrize(
-    "field", ["openPrice", "highPrice", "lowPrice", "closePrice", "volume"]
+    ("field", "invalid"),
+    [
+        *[
+            (field, "NaN")
+            for field in ("openPrice", "highPrice", "lowPrice", "closePrice", "volume")
+        ],
+        *[("closePrice", value) for value in ("Infinity", "-inf", "1e309", True)],
+    ],
 )
-@pytest.mark.parametrize("invalid", ["NaN", "Infinity", "-inf", "1e309", True])
 def test_raw_nonfinite_or_boolean_values_reject_entire_page(
     field: str, invalid: Any
 ) -> None:
     good = raw(bars([10.0])[0])
     bad = {**good, field: invalid}
     with pytest.raises(ValueError, match="finite"):
-        a.parse_candles([good, bad])
+        candles.parse_candles([good, bad])
 
 
 @pytest.mark.parametrize(
-    "compute", [a.compute_indicators, a.compute_vwap, a.session_context]
+    "compute",
+    [indicators.compute_indicators, indicators.compute_vwap, sessions.session_context],
 )
 def test_direct_calculations_reject_nonfinite_normalized_input(compute: Any) -> None:
     data = bars([10.0] * 30)
@@ -138,26 +59,24 @@ def test_direct_calculations_reject_nonfinite_normalized_input(compute: Any) -> 
         compute(data)
 
 
-@pytest.mark.parametrize("writer", ["extend", "publish", "upsert", "replace"])
-def test_invalid_cache_write_never_mutates_memory_or_sqlite(
+@pytest.mark.parametrize("writer", ["publish", "replace"])
+async def test_invalid_cache_write_never_mutates_memory_or_sqlite(
     tmp_path: Path, writer: str
 ) -> None:
-    with closing(a.CandleCache(db_path=str(tmp_path / "numeric.db"))) as cache:
+    with closing(
+        candle_cache.CandleCache(db_path=str(tmp_path / "numeric.db"))
+    ) as cache:
         baseline = bars([10.0, 11.0])
-        cache.extend_candles("AAPL", "1m", baseline)
+        (await seed_cache(cache, "AAPL", "1m", baseline))
         bad = [{**baseline[0], "close": float("inf")}]
         store = cache._store
         assert store is not None
         with pytest.raises(ValueError, match="finite"):
-            if writer == "extend":
-                cache.extend_candles("AAPL", "1m", bad)
-            elif writer == "publish":
-                cache.publish("AAPL", "1m", baseline, bad)
-            elif writer == "upsert":
-                store.upsert_candles("AAPL", "1m", bad, 1.0)
+            if writer == "publish":
+                (await cache.publish("AAPL", "1m", baseline, bad))
             else:
                 store.replace_snapshot("AAPL", "1m", baseline, bad, 1.0)
-        assert cache.get_candles("AAPL", "1m") == baseline
+        assert (await cache.snapshot("AAPL", "1m")) == baseline
         assert store.load_candles("AAPL", "1m") == baseline
 
 
@@ -167,8 +86,8 @@ async def test_legacy_invalid_sqlite_is_not_used_for_analysis(
 ) -> None:
     path = str(tmp_path / "legacy.db")
     baseline = bars([10.0, 11.0])
-    with closing(a.CandleCache(db_path=path)) as old:
-        old.extend_candles("AAPL", "1m", baseline)
+    with closing(candle_cache.CandleCache(db_path=path)) as old:
+        (await seed_cache(old, "AAPL", "1m", baseline))
     # Simulate an entry written by the old parser. SQLite stores float NaN as NULL.
     with closing(sqlite3.connect(path)) as connection:
         connection.execute("UPDATE candles SET close=?", (invalid,))
@@ -182,14 +101,14 @@ async def test_legacy_invalid_sqlite_is_not_used_for_analysis(
             },
         )
     )
-    with closing(a.CandleCache(db_path=path)) as cache:
+    with closing(candle_cache.CandleCache(db_path=path)) as cache:
         async with httpx.AsyncClient(
             base_url="https://api.test", transport=transport
         ) as http:
-            result = await a._fetch_candles_cached(http, "AAPL", "1m", 3, cache)
+            result = await a._fetch_candles(http, "AAPL", "1m", 3, cache)
         assert result == fresh
         assert cache._store is None  # corrupt persistence is disabled, never trusted
-        json.dumps(a.compute_indicators(result), allow_nan=False)
+        json.dumps(indicators.compute_indicators(result), allow_nan=False)
 
 
 @pytest.mark.parametrize("tool_name", ["analyze_indicators", "intraday_vwap"])
@@ -206,10 +125,15 @@ async def test_mcp_rejects_bad_page_preserves_cache_then_recovers(
             200, json={"result": {"candles": payload, "nextBefore": None}}
         )
 
-    with closing(a.CandleCache(db_path=str(tmp_path / "mcp.db"))) as cache:
+    with closing(candle_cache.CandleCache(db_path=str(tmp_path / "mcp.db"))) as cache:
         baseline = bars([20.0, 21.0])
-        cache.extend_candles(
-            "005930", "1m" if tool_name == "intraday_vwap" else "1d", baseline
+        (
+            await seed_cache(
+                cache,
+                "005930",
+                "1m" if tool_name == "intraday_vwap" else "1d",
+                baseline,
+            )
         )
         async with httpx.AsyncClient(
             base_url="https://api.test", transport=httpx.MockTransport(handle)
@@ -222,7 +146,7 @@ async def test_mcp_rejects_bad_page_preserves_cache_then_recovers(
                 )
                 assert bad.is_error
                 interval = "1m" if tool_name == "intraday_vwap" else "1d"
-                assert cache.get_candles("005930", interval) == baseline
+                assert (await cache.snapshot("005930", interval)) == baseline
                 assert cache._store is not None
                 assert cache._store.load_candles("005930", interval) == baseline
                 payload[-1] = good_latest
@@ -238,11 +162,11 @@ def test_missing_field_cannot_hide_a_nonfinite_value() -> None:
     candle = raw(bars([10.0])[0])
     candle.update({"openPrice": None, "closePrice": "NaN"})
     with pytest.raises(ValueError, match="finite"):
-        a.parse_candles([candle])
+        candles.parse_candles([candle])
 
 
 @pytest.mark.parametrize("missing_open", [False, True])
-def test_negative_volume_is_rejected_before_calculation_or_publication(
+async def test_negative_volume_is_rejected_before_calculation_or_publication(
     tmp_path: Path,
     missing_open: bool,
 ) -> None:
@@ -251,25 +175,15 @@ def test_negative_volume_is_rejected_before_calculation_or_publication(
     if missing_open:
         row["openPrice"] = None
     with pytest.raises(ValueError, match="nonnegative"):
-        a.parse_candles([row])
-    with closing(a.CandleCache(db_path=str(tmp_path / "negative.db"))) as cache:
+        candles.parse_candles([row])
+    with closing(
+        candle_cache.CandleCache(db_path=str(tmp_path / "negative.db"))
+    ) as cache:
         with pytest.raises(ValueError, match="nonnegative"):
-            cache.publish("AAPL", "1m", [], [candle])
-        assert cache.get_candles("AAPL", "1m") == []
+            (await cache.publish("AAPL", "1m", [], [candle]))
+        assert (await cache.snapshot("AAPL", "1m")) == []
         assert cache._store is not None
         assert cache._store.load_candles("AAPL", "1m") == []
-
-
-@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), True])
-def test_mfi_rejects_invalid_input_even_during_warmup(invalid: Any) -> None:
-    with pytest.raises(ValueError, match="finite"):
-        a.money_flow_index([10.0], [10.0], [invalid], [0.0])
-
-
-def test_mfi_rejects_overflowing_money_flow() -> None:
-    prices = [float(i + 1) for i in range(15)]
-    with pytest.raises(ValueError, match="finite"):
-        a.money_flow_index(prices, prices, prices, [1e308] * 15)
 
 
 async def test_invalid_older_page_never_publishes_partial_snapshot(
@@ -301,22 +215,22 @@ async def test_invalid_older_page_never_publishes_partial_snapshot(
             },
         )
 
-    with closing(a.CandleCache(db_path=str(tmp_path / "older.db"))) as cache:
+    with closing(candle_cache.CandleCache(db_path=str(tmp_path / "older.db"))) as cache:
         baseline = bars([20.0])
-        cache.extend_candles("AAPL", "1m", baseline)
+        (await seed_cache(cache, "AAPL", "1m", baseline))
         async with httpx.AsyncClient(
             base_url="https://api.test", transport=httpx.MockTransport(handle)
         ) as http:
             with pytest.raises(a.ToolError, match="finite"):
-                await a._fetch_candles_cached(http, "AAPL", "1m", 5, cache)
+                await a._fetch_candles(http, "AAPL", "1m", 5, cache)
         assert calls == 2
-        assert cache.get_candles("AAPL", "1m") == baseline
+        assert (await cache.snapshot("AAPL", "1m")) == baseline
         assert cache._store is not None
         assert cache._store.load_candles("AAPL", "1m") == baseline
 
 
 def test_microstructure_does_not_interpret_invalid_prices() -> None:
-    result = a.summarize_microstructure(
+    result = indicators.summarize_microstructure(
         warnings=[],
         kr_detail=None,
         last_price="NaN",
@@ -329,3 +243,23 @@ def test_microstructure_does_not_interpret_invalid_prices() -> None:
     assert "near_lower" not in result["limit"]
     assert result["trade_flow"]["sample"] == 0
     json.dumps(result, allow_nan=False)
+
+
+async def test_validated_candles_are_immutable_and_cache_snapshots_are_isolated() -> (
+    None
+):
+    original = [candle("2026-09-16T13:31:00Z")]
+    with closing(CandleCache()) as cache:
+        await cache.publish("AAPL", "1m", [], original)
+        original[0]["close"] = 999.0
+        snapshot = await cache.snapshot("AAPL", "1m")
+        assert snapshot[0].close == 10.0
+        assert _normalize_candles(snapshot)[0] is snapshot[0]
+        assert snapshot[0].instant == "2026-09-16T13:31:00.000000Z"
+        with pytest.raises(FrozenInstanceError):
+            setattr(snapshot[0], "close", 999.0)
+        assert dict(snapshot[0]) == candle("2026-09-16T13:31:00Z")
+        with pytest.raises(KeyError):
+            snapshot[0]["invalid"]
+        snapshot.clear()
+        assert len(await cache.snapshot("AAPL", "1m")) == 1

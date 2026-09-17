@@ -10,6 +10,28 @@ permissions:
   contents: read
 
 jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v8.1.0
+        with:
+          python-version: "3.14"
+          enable-cache: true
+      - run: uv sync --frozen
+      - name: Lint and formatting (once)
+        run: |
+          uv run --frozen ruff check .
+          uv run --frozen ruff format --check .
+      - name: Type-check supported language and platform branches
+        shell: bash
+        run: |
+          for version in 3.12 3.13 3.14; do
+            for platform in Linux Darwin Windows; do
+              uv run --frozen pyright --pythonversion "$version" --pythonplatform "$platform"
+            done
+          done
+
   check:
     runs-on: ${{ matrix.os }}
     strategy:
@@ -19,29 +41,27 @@ jobs:
         python-version: ["3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v6
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v8.1.0
+      - uses: astral-sh/setup-uv@v8.1.0
         with:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
+      - run: uv sync --frozen
+      - name: Test (isolated; live HTTP disabled; resource leaks are errors)
+        run: uv run --frozen pytest -W error::ResourceWarning -W error::pytest.PytestUnraisableExceptionWarning
 
-      - name: Sync dependencies
-        run: uv sync --frozen
-
-      - name: Lint (ruff)
-        run: uv run ruff check .
-
-      - name: Format check (ruff)
-        run: uv run ruff format --check .
-
-      - name: Type check (pyright)
-        run: uv run pyright
-
-      # 기본 실행 자체가 E2E를 skip하고 실제 HTTP 전송을 차단해야 한다.
-      - name: Test (offline; resource leaks are errors)
-        run: uv run pytest -W error::ResourceWarning -W error::pytest.PytestUnraisableExceptionWarning
-
-      - name: Build distributions
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14'
-        run: uv build
+  distributions:
+    needs: [quality, check]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # Build the exact validated tag/version with hatch-vcs.
+      - uses: astral-sh/setup-uv@v8.1.0
+        with:
+          python-version: "3.14"
+      - run: uv build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error

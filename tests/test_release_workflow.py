@@ -1,6 +1,7 @@
-"""Release must validate its own commit before building or requesting publish rights."""
+"""One quality pass, nine runtime environments, one artifact and gated publication."""
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -8,46 +9,68 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def workflow(name: str):
+def workflow(name: str) -> dict[str, Any]:
     path = ROOT / ".github" / "workflows" / name
     if not path.exists():
         pytest.skip("Workflow files are not included in the source distribution")
-    # BaseLoader preserves GitHub's `on` key instead of treating it as YAML 1.1 bool.
     return yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
 
 
-def test_ci_is_reusable_and_keeps_nine_validation_jobs() -> None:
+def test_quality_is_not_repeated_in_runtime_matrix_and_artifact_is_built_once() -> None:
     ci = workflow("ci.yml")
     assert "workflow_call" in ci["on"]
     check = ci["jobs"]["check"]
-    matrix = check["strategy"]["matrix"]
-    assert set(matrix["os"]) == {"ubuntu-latest", "macos-latest", "windows-latest"}
-    assert set(matrix["python-version"]) == {"3.12", "3.13", "3.14"}
-    commands = [step.get("run", "") for step in check["steps"]]
-    assert any("uv sync --frozen" in cmd for cmd in commands)
-    assert any("pytest" in cmd and "--run-e2e" not in cmd for cmd in commands)
-    assert any("ruff check" in cmd for cmd in commands)
-    assert any("ruff format --check" in cmd for cmd in commands)
-    assert any("pyright" in cmd for cmd in commands)
+    assert set(check["strategy"]["matrix"]["os"]) == {
+        "ubuntu-latest",
+        "macos-latest",
+        "windows-latest",
+    }
+    assert set(check["strategy"]["matrix"]["python-version"]) == {
+        "3.12",
+        "3.13",
+        "3.14",
+    }
+    runtime_commands = "\n".join(step.get("run", "") for step in check["steps"])
+    assert "uv sync --frozen" in runtime_commands
+    assert "pytest" in runtime_commands and "--run-e2e" not in runtime_commands
+    assert not any(tool in runtime_commands for tool in ("ruff", "pyright", "uv build"))
+    quality = "\n".join(step.get("run", "") for step in ci["jobs"]["quality"]["steps"])
+    assert quality.count("ruff check") == quality.count("ruff format --check") == 1
+    assert "pyright" in quality
+    for target in ("3.12", "3.13", "3.14", "Linux", "Darwin", "Windows"):
+        assert target in quality
+    distributions = ci["jobs"]["distributions"]
+    assert set(distributions["needs"]) == {"quality", "check"}
+    commands = [
+        step.get("run", "") for job in ci["jobs"].values() for step in job["steps"]
+    ]
+    assert sum("uv build" in command for command in commands) == 1
+    assert any(
+        step.get("uses", "").startswith("actions/upload-artifact@")
+        and step["with"]["name"] == "dist"
+        for step in distributions["steps"]
+    )
 
 
-def test_release_gates_all_artifacts_and_publishing_on_same_commit_validation() -> None:
+def test_release_publishes_only_the_artifact_from_same_commit_validation() -> None:
     release = workflow("publish.yml")
     jobs = release["jobs"]
     assert jobs["validate"]["uses"] == "./.github/workflows/ci.yml"
-    assert jobs["build"]["needs"] == "validate"
-    assert jobs["pypi"]["needs"] == "build"
+    assert jobs["pypi"]["needs"] == "validate"
     assert jobs["release"]["needs"] == "pypi"
-    for name in ("validate", "build", "pypi", "release"):
-        assert "always()" not in jobs[name].get("if", "")
-        assert jobs[name].get("continue-on-error", "false") == "false"
+    assert "build" not in jobs
+    for name, job in jobs.items():
+        assert "always()" not in job.get("if", "")
+        assert job.get("continue-on-error", "false") == "false"
+        assert not any(
+            "uv build" in step.get("run", "") for step in job.get("steps", [])
+        )
     assert jobs["validate"].get("secrets") is None
     assert jobs["validate"]["permissions"] == {"contents": "read"}
-    for name in ("validate", "build"):
-        assert (
-            jobs[name]
-            .get("permissions", release.get("permissions", {}))
-            .get("id-token", "none")
-            != "write"
-        )
     assert jobs["pypi"]["permissions"]["id-token"] == "write"
+    for name in ("pypi", "release"):
+        assert any(
+            step.get("uses", "").startswith("actions/download-artifact@")
+            and step["with"]["name"] == "dist"
+            for step in jobs[name]["steps"]
+        )

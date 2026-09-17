@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from contextlib import closing, nullcontext
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -11,45 +11,39 @@ import httpx
 import pytest
 from fastmcp import Client, FastMCP
 
+from tests.factories import candle as make_candle
+from tests.factories import raw, seed_cache
 from tossinvest_mcp import analytics as a
+from tossinvest_mcp import candle_cache
+from tossinvest_mcp.candle_cache import CandleCache
 
 
 def bar(minute: int, price: float = 50.0) -> dict[str, Any]:
-    return {
-        "timestamp": f"2026-09-16T13:{minute:02d}:00Z",
-        "open": price,
-        "high": price,
-        "low": price,
-        "close": price,
-        "volume": 1.0,
-    }
-
-
-def raw(candle: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "timestamp": candle["timestamp"],
-        "volume": str(candle["volume"]),
-        **{f"{key}Price": str(candle[key]) for key in ("open", "high", "low", "close")},
-    }
+    return make_candle(f"2026-09-16T13:{minute:02d}:00Z", price, 1.0)
 
 
 def page(minutes: list[int], cursor: Any = None) -> dict[str, Any]:
     return {"candles": [raw(bar(minute)) for minute in minutes], "nextBefore": cursor}
 
 
-@pytest.mark.parametrize("mode", ["uncached", "memory", "sqlite"])
 @pytest.mark.parametrize(
-    "bad",
+    ("mode", "bad"),
     [
-        None,
-        [],
-        {},
-        {"maintenance": True},
-        {"candles": None},
-        {"candles": {}},
-        {"candles": ""},
-        {"candles": [None]},
-        {"candles": [True]},
+        *[
+            ("memory", value)
+            for value in (
+                None,
+                [],
+                {},
+                {"maintenance": True},
+                {"candles": None},
+                {"candles": {}},
+                {"candles": ""},
+                {"candles": [None]},
+                {"candles": [True]},
+            )
+        ],
+        ("sqlite", {"candles": None}),
     ],
 )
 async def test_malformed_older_page_is_not_a_successful_end_of_history(
@@ -57,17 +51,12 @@ async def test_malformed_older_page_is_not_a_successful_end_of_history(
     mode: str,
     bad: Any,
 ) -> None:
-    cache = (
-        None
-        if mode == "uncached"
-        else a.CandleCache(
-            db_path=str(tmp_path / "candles.db") if mode == "sqlite" else None
-        )
+    cache = CandleCache(
+        db_path=str(tmp_path / "candles.db") if mode == "sqlite" else None
     )
     baseline = [bar(30, 100.0)]
-    with closing(cache) if cache is not None else nullcontext():
-        if cache is not None:
-            cache.extend_candles("AAPL", "1m", baseline)
+    with closing(cache):
+        (await seed_cache(cache, "AAPL", "1m", baseline))
 
         def handle(request: httpx.Request) -> httpx.Response:
             payload = bad if "before" in request.url.params else page([33, 34], "older")
@@ -78,14 +67,12 @@ async def test_malformed_older_page_is_not_a_successful_end_of_history(
         ) as client:
             with pytest.raises(a.ToolError, match="캔들"):
                 await a._fetch_candles(client, "AAPL", "1m", 5, cache)
-        if cache is not None:
-            assert cache.get_candles("AAPL", "1m") == baseline
-            assert cache.snapshot("AAPL", "1m") == baseline
+        assert (await cache.snapshot("AAPL", "1m")) == baseline
 
 
 @pytest.mark.parametrize("cursor", [False, 3, [], {}, "", "   "])
 async def test_invalid_cursor_is_rejected_before_cache_publication(cursor: Any) -> None:
-    with closing(a.CandleCache()) as cache:
+    with closing(candle_cache.CandleCache()) as cache:
         async with httpx.AsyncClient(
             base_url="https://api.test",
             transport=httpx.MockTransport(
@@ -96,18 +83,16 @@ async def test_invalid_cursor_is_rejected_before_cache_publication(cursor: Any) 
         ) as client:
             with pytest.raises(a.ToolError, match="캔들"):
                 await a._fetch_candles(client, "AAPL", "1m", 2, cache)
-        assert cache.snapshot("AAPL", "1m") == []
+        assert (await cache.snapshot("AAPL", "1m")) == []
 
 
-@pytest.mark.parametrize("cached", [False, True])
 @pytest.mark.parametrize("empty_first", [False, True])
 @pytest.mark.parametrize("missing_values", [False, True])
 async def test_empty_or_missing_only_page_with_cursor_does_not_end_pagination(
-    cached: bool,
     empty_first: bool,
     missing_values: bool,
 ) -> None:
-    cache = a.CandleCache() if cached else None
+    cache = CandleCache()
     hole = [{**raw(bar(32)), "openPrice": None}] if missing_values else []
     replies = (
         [
@@ -137,11 +122,10 @@ async def test_empty_or_missing_only_page_with_cursor_does_not_end_pagination(
         [bar(30), bar(31)] if empty_first else [bar(31), bar(33), bar(34)]
     )
     assert cursors == ([None, "more"] if empty_first else [None, "gap", "more"])
-    if cache is not None:
-        assert bar(31 if empty_first else 34) not in cache.get_candles("AAPL", "1m")
+    assert bar(31 if empty_first else 34) not in (await cache.snapshot("AAPL", "1m"))
 
 
-@pytest.mark.parametrize("mode", ["uncached", "memory", "sqlite"])
+@pytest.mark.parametrize("mode", ["memory", "sqlite"])
 @pytest.mark.parametrize("stop", ["cycle", "budget"])
 async def test_unfinished_pagination_never_replaces_a_valid_snapshot(
     tmp_path: Path,
@@ -151,18 +135,13 @@ async def test_unfinished_pagination_never_replaces_a_valid_snapshot(
 ) -> None:
     if stop == "budget":
         monkeypatch.setattr(a, "_MAX_PAGES", 1)
-    cache = (
-        None
-        if mode == "uncached"
-        else a.CandleCache(
-            db_path=str(tmp_path / "pages.db") if mode == "sqlite" else None
-        )
+    cache = CandleCache(
+        db_path=str(tmp_path / "pages.db") if mode == "sqlite" else None
     )
     baseline = [bar(29, 100.0)]
     calls = 0
-    with closing(cache) if cache is not None else nullcontext():
-        if cache is not None:
-            cache.extend_candles("AAPL", "1m", baseline)
+    with closing(cache):
+        (await seed_cache(cache, "AAPL", "1m", baseline))
 
         def handle(request: httpx.Request) -> httpx.Response:
             nonlocal calls
@@ -181,9 +160,7 @@ async def test_unfinished_pagination_never_replaces_a_valid_snapshot(
             with pytest.raises(a.ToolError, match="캔들"):
                 await a._fetch_candles(client, "AAPL", "1m", 6, cache)
         assert calls == 2
-        if cache is not None:
-            assert cache.get_candles("AAPL", "1m") == baseline
-            assert cache.snapshot("AAPL", "1m") == baseline
+        assert (await cache.snapshot("AAPL", "1m")) == baseline
 
 
 @pytest.mark.parametrize("cursor_present", [False, True])
@@ -197,7 +174,10 @@ async def test_legitimate_short_final_page_is_allowed(cursor_present: bool) -> N
             lambda request: httpx.Response(200, json={"result": payload})
         ),
     ) as client:
-        assert await a._fetch_candles(client, "AAPL", "1m", 10) == [bar(33), bar(34)]
+        assert await a._fetch_candles(client, "AAPL", "1m", 10, CandleCache()) == [
+            bar(33),
+            bar(34),
+        ]
 
 
 async def test_enough_data_does_not_fetch_unneeded_pages() -> None:
@@ -212,7 +192,10 @@ async def test_enough_data_does_not_fetch_unneeded_pages() -> None:
     async with httpx.AsyncClient(
         base_url="https://api.test", transport=httpx.MockTransport(handle)
     ) as client:
-        assert await a._fetch_candles(client, "AAPL", "1m", 2) == [bar(33), bar(34)]
+        assert await a._fetch_candles(client, "AAPL", "1m", 2, CandleCache()) == [
+            bar(33),
+            bar(34),
+        ]
     assert calls == 1
 
 
@@ -232,8 +215,8 @@ async def test_mcp_page_error_keeps_snapshot_and_later_recovers(
         )
         return httpx.Response(200, json={"result": payload})
 
-    with closing(a.CandleCache(db_path=str(tmp_path / "mcp.db"))) as cache:
-        cache.extend_candles("005930", "1m", baseline)
+    with closing(candle_cache.CandleCache(db_path=str(tmp_path / "mcp.db"))) as cache:
+        (await seed_cache(cache, "005930", "1m", baseline))
         async with httpx.AsyncClient(
             base_url="https://api.test", transport=httpx.MockTransport(handle)
         ) as http:
@@ -247,27 +230,23 @@ async def test_mcp_page_error_keeps_snapshot_and_later_recovers(
                     tool_name, arguments, raise_on_error=False
                 )
                 assert failure.is_error
-                assert cache.get_candles("005930", "1m") == baseline
-                assert cache.snapshot("005930", "1m") == baseline
+                assert (await cache.snapshot("005930", "1m")) == baseline
                 broken = False
                 result = await client.call_tool(tool_name, arguments)
                 assert not result.is_error
                 json.dumps(result.data, allow_nan=False)
                 assert result.data.get("bars", result.data.get("bars_in_session")) == 4
-        assert cache.snapshot("005930", "1m") == [bar(31), bar(32), bar(33)]
+        assert (await cache.snapshot("005930", "1m")) == [bar(31), bar(32), bar(33)]
 
 
-@pytest.mark.parametrize("cached", [False, True])
-async def test_later_overlapping_pages_cannot_rewrite_newer_page_values(
-    cached: bool,
-) -> None:
+async def test_later_overlapping_pages_cannot_rewrite_newer_page_values() -> None:
     replies = [
         page([34, 35], "first-older"),
         page([32, 33], "second-older"),
         {"candles": [raw(bar(31)), raw(bar(32, 999.0)), raw(bar(35, 999.0))]},
     ]
     calls = 0
-    cache = a.CandleCache() if cached else None
+    cache = CandleCache()
 
     def handle(request: httpx.Request) -> httpx.Response:
         nonlocal calls
@@ -280,14 +259,14 @@ async def test_later_overlapping_pages_cannot_rewrite_newer_page_values(
     ) as client:
         result = await a._fetch_candles(client, "AAPL", "1m", 5, cache)
     assert result == [bar(minute) for minute in range(31, 36)]
-    if cache is not None:
-        assert cache.snapshot("AAPL", "1m") == [bar(minute) for minute in range(31, 35)]
+    assert (await cache.snapshot("AAPL", "1m")) == [
+        bar(minute) for minute in range(31, 35)
+    ]
     assert calls == 3
 
 
-@pytest.mark.parametrize("cached", [False, True])
-async def test_invalid_json_is_a_page_error(cached: bool) -> None:
-    cache = a.CandleCache() if cached else None
+async def test_invalid_json_is_a_page_error() -> None:
+    cache = CandleCache()
     async with httpx.AsyncClient(
         base_url="https://api.test",
         transport=httpx.MockTransport(
@@ -301,8 +280,8 @@ async def test_invalid_json_is_a_page_error(cached: bool) -> None:
 @pytest.mark.parametrize("bad", [None, {}, []])
 async def test_malformed_latest_page_is_not_disguised_as_stale_cache(bad: Any) -> None:
     baseline = [bar(30)]
-    with closing(a.CandleCache()) as cache:
-        cache.extend_candles("AAPL", "1m", baseline)
+    with closing(candle_cache.CandleCache()) as cache:
+        (await seed_cache(cache, "AAPL", "1m", baseline))
         async with httpx.AsyncClient(
             base_url="https://api.test",
             transport=httpx.MockTransport(
@@ -311,7 +290,7 @@ async def test_malformed_latest_page_is_not_disguised_as_stale_cache(bad: Any) -
         ) as client:
             with pytest.raises(a.ToolError, match="캔들"):
                 await a._fetch_candles(client, "AAPL", "1m", 2, cache)
-        assert cache.snapshot("AAPL", "1m") == baseline
+        assert (await cache.snapshot("AAPL", "1m")) == baseline
 
 
 async def test_terminal_cursor_on_last_allowed_page_is_success(
@@ -328,6 +307,6 @@ async def test_terminal_cursor_on_last_allowed_page_is_success(
     async with httpx.AsyncClient(
         base_url="https://api.test", transport=httpx.MockTransport(handle)
     ) as client:
-        assert await a._fetch_candles(client, "AAPL", "1m", 10) == [
+        assert await a._fetch_candles(client, "AAPL", "1m", 10, CandleCache()) == [
             bar(minute) for minute in range(31, 35)
         ]

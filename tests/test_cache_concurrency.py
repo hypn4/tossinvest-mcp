@@ -1,4 +1,4 @@
-"""Real cache/SQLite interleavings with controlled mock HTTP responses."""
+"""Behavioral tests for cache concurrency."""
 
 from __future__ import annotations
 
@@ -12,19 +12,16 @@ from typing import Any
 
 import httpx
 import pytest
+from fastmcp.exceptions import ToolError
 
-from tossinvest_mcp.analytics import CandleCache, _SqliteStore, _fetch_candles_cached
+from tests.factories import candle, seed_cache, seed_store
+from tests.factories import candle as make_candle
+from tossinvest_mcp.analytics import _fetch_candles
+from tossinvest_mcp.candle_cache import CandleCache, _SqliteStore
 
 
 def bar(minute: int, price: float) -> dict[str, Any]:
-    return {
-        "timestamp": f"2026-09-16T09:{minute:02d}:00-04:00",
-        "open": price,
-        "high": price,
-        "low": price,
-        "close": price,
-        "volume": 1.0,
-    }
+    return make_candle(f"2026-09-16T09:{minute:02d}:00-04:00", price, 1.0)
 
 
 def response(bars: list[dict[str, Any]], cursor: str | None = None) -> httpx.Response:
@@ -71,13 +68,13 @@ async def test_inflight_old_pages_cannot_overwrite_new_price_basis(
             base_url="https://api.test", transport=httpx.MockTransport(handler)
         ) as http:
             old = asyncio.create_task(
-                _fetch_candles_cached(http, "AAPL", "1m", 3, first_cache)
+                _fetch_candles(http, "AAPL", "1m", 3, first_cache)
             )
             new: asyncio.Task[Any] | None = None
             try:
                 await asyncio.wait_for(old_page_waiting.wait(), 2)
                 new = asyncio.create_task(
-                    _fetch_candles_cached(http, "AAPL", "1m", 3, second_cache)
+                    _fetch_candles(http, "AAPL", "1m", 3, second_cache)
                 )
                 if separate_caches:
                     await asyncio.wait_for(asyncio.shield(new), 2)
@@ -94,7 +91,7 @@ async def test_inflight_old_pages_cannot_overwrite_new_price_basis(
                     *(t for t in (old, new) if t is not None), return_exceptions=True
                 )
         with closing(CandleCache(db_path=path)) as restored:
-            values = restored.get_candles("AAPL", "1m")
+            values = await restored.snapshot("AAPL", "1m")
             assert values
             assert {b["close"] for b in values} == {50.0}
 
@@ -118,13 +115,11 @@ async def test_failed_snapshot_does_not_publish_partial_rebuild(
         return response([bar(32, 50), bar(33, 50)], "older")
 
     with closing(CandleCache(db_path=path)) as cache:
-        cache.extend_candles("AAPL", "1m", original)
+        (await seed_cache(cache, "AAPL", "1m", original))
         async with httpx.AsyncClient(
             base_url="https://api.test", transport=httpx.MockTransport(handler)
         ) as http:
-            pending = asyncio.create_task(
-                _fetch_candles_cached(http, "AAPL", "1m", 4, cache)
-            )
+            pending = asyncio.create_task(_fetch_candles(http, "AAPL", "1m", 4, cache))
             if failure == "cancel":
                 try:
                     await asyncio.wait_for(waiting.wait(), 2)
@@ -137,9 +132,9 @@ async def test_failed_snapshot_does_not_publish_partial_rebuild(
 
                 with pytest.raises(ToolError):
                     await pending
-        assert cache.get_candles("AAPL", "1m") == original
+        assert (await cache.snapshot("AAPL", "1m")) == original
     with closing(CandleCache(db_path=path)) as restored:
-        assert restored.get_candles("AAPL", "1m") == original
+        assert (await restored.snapshot("AAPL", "1m")) == original
 
 
 async def test_slow_symbol_does_not_block_other_symbols() -> None:
@@ -156,13 +151,11 @@ async def test_slow_symbol_does_not_block_other_symbols() -> None:
         async with httpx.AsyncClient(
             base_url="https://api.test", transport=httpx.MockTransport(handler)
         ) as http:
-            first = asyncio.create_task(
-                _fetch_candles_cached(http, "AAPL", "1m", 2, cache)
-            )
+            first = asyncio.create_task(_fetch_candles(http, "AAPL", "1m", 2, cache))
             try:
                 await asyncio.wait_for(waiting.wait(), 2)
                 result = await asyncio.wait_for(
-                    _fetch_candles_cached(http, "MSFT", "1m", 2, cache), 2
+                    _fetch_candles(http, "MSFT", "1m", 2, cache), 2
                 )
                 assert len(result) == 2
             finally:
@@ -197,7 +190,7 @@ def test_separate_process_cannot_publish_over_superseding_snapshot(
     with closing(_SqliteStore(path)) as parent:
         baseline = [bar(31, 100), bar(32, 100)]
         replacement = [bar(31, 50), bar(32, 50)]
-        parent.upsert_candles("AAPL", "1m", baseline, time.time())
+        seed_store(parent, "AAPL", "1m", baseline, time.time())
         try:
             process.start()
             assert ready.wait(timeout=10)
@@ -224,7 +217,7 @@ def test_sqlite_replacement_failure_restores_complete_previous_snapshot(
 ) -> None:
     with closing(_SqliteStore(str(tmp_path / "rollback.db"))) as store:
         baseline = [bar(31, 100), bar(32, 100)]
-        store.upsert_candles("AAPL", "1m", baseline, time.time())
+        seed_store(store, "AAPL", "1m", baseline, time.time())
         store._conn.execute(
             "CREATE TRIGGER reject_write BEFORE INSERT ON candles "
             "BEGIN SELECT RAISE(ABORT, 'simulated disk failure'); END"
@@ -232,3 +225,94 @@ def test_sqlite_replacement_failure_restores_complete_previous_snapshot(
         with pytest.raises(sqlite3.DatabaseError, match="simulated disk failure"):
             store.replace_snapshot("AAPL", "1m", baseline, [bar(32, 50)], time.time())
         assert store.load_candles("AAPL", "1m") == baseline
+
+
+@pytest.mark.parametrize("operation", ["startup", "publish"])
+async def test_sqlite_contention_allows_event_loop_to_release_lock(
+    tmp_path: Path,
+    operation: str,
+) -> None:
+    path = str(tmp_path / "contention.db")
+    with closing(CandleCache(db_path=path)) as cache:
+        if operation == "publish":
+            await cache.open()
+            assert cache._store is not None
+            assert cache._store._conn.execute("PRAGMA busy_timeout").fetchone() == (0,)
+        with closing(sqlite3.connect(path)) as blocker:
+            blocker.execute("BEGIN IMMEDIATE")
+            pending = asyncio.create_task(
+                cache.open()
+                if operation == "startup"
+                else cache.publish("AAPL", "1m", [], [candle("2026-09-16T13:31:00Z")])
+            )
+            try:
+                await asyncio.sleep(0.02)
+                assert (
+                    not pending.done()
+                )  # Neither synchronous blocking nor silent fallback.
+                blocker.rollback()  # The same event loop releases the competing lock.
+                await asyncio.wait_for(pending, 2)
+                assert cache._store is not None
+            finally:
+                blocker.rollback()
+                if not pending.done():
+                    pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+
+
+@pytest.mark.parametrize("stop", ["cancel", "timeout"])
+async def test_contended_publication_preserves_snapshot_and_can_recover(
+    tmp_path: Path,
+    stop: str,
+) -> None:
+    path = str(tmp_path / "recover.db")
+    baseline = [candle("2026-09-16T13:31:00Z")]
+    replacement = [candle("2026-09-16T13:31:00Z", 20.0)]
+    with closing(CandleCache(db_path=path)) as cache:
+        await seed_cache(cache, "AAPL", "1m", baseline)
+        if stop == "timeout":
+            cache._lock_timeout = 0.03
+        with closing(sqlite3.connect(path)) as blocker:
+            blocker.execute("BEGIN IMMEDIATE")
+            pending = asyncio.create_task(
+                cache.publish("AAPL", "1m", baseline, replacement)
+            )
+            try:
+                if stop == "cancel":
+                    await asyncio.sleep(0.01)
+                    pending.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await pending
+                else:
+                    with pytest.raises(ToolError, match="잠금"):
+                        await pending
+                assert cache._store is not None
+                assert cache._store.load_candles("AAPL", "1m") == baseline
+                assert cache._candles[("AAPL", "1m")] == baseline
+            finally:
+                blocker.rollback()
+                if not pending.done():
+                    pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+        await cache.publish("AAPL", "1m", baseline, replacement)
+        assert await cache.snapshot("AAPL", "1m") == replacement
+
+
+async def test_disk_write_failure_keeps_disk_baseline_and_uses_memory(
+    tmp_path: Path,
+) -> None:
+    path = str(tmp_path / "fallback.db")
+    baseline = [bar(31, 100)]
+    replacement = [bar(31, 50)]
+    with closing(CandleCache(db_path=path)) as cache:
+        await seed_cache(cache, "AAPL", "1m", baseline)
+        assert cache._store is not None
+        cache._store._conn.execute(
+            "CREATE TRIGGER reject_write BEFORE INSERT ON candles "
+            "BEGIN SELECT RAISE(ABORT, 'simulated disk failure'); END"
+        )
+        await cache.publish("AAPL", "1m", baseline, replacement)
+        assert cache._store is None
+        assert await cache.snapshot("AAPL", "1m") == replacement
+        with closing(_SqliteStore(path)) as disk:
+            assert disk.load_candles("AAPL", "1m") == baseline

@@ -43,6 +43,7 @@ Changelog = "https://github.com/hypn4/tossinvest-mcp/releases"
 
 [dependency-groups]
 dev = [
+    "pyyaml>=6.0.3",
     "pyright>=1.1.410",
     "pytest>=9.0.3",
     "pytest-asyncio>=1.4.0",

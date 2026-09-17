@@ -8,7 +8,10 @@ from typing import Any
 import httpx
 import pytest
 
-from tossinvest_mcp.analytics import _session_anchor, compute_vwap, session_context
+from tests.factories import candle as make_candle
+from tossinvest_mcp.analytics import _session_anchor
+from tossinvest_mcp.indicators import compute_vwap
+from tossinvest_mcp.sessions import session_context
 
 BASE = "https://openapi.tossinvest.com"
 START = "2026-09-16T09:30:00-04:00"
@@ -16,14 +19,7 @@ END = "2026-09-16T16:00:00-04:00"
 
 
 def _bar(timestamp: str, price: float) -> dict[str, Any]:
-    return {
-        "timestamp": timestamp,
-        "open": price,
-        "high": price,
-        "low": price,
-        "close": price,
-        "volume": 100.0,
-    }
+    return make_candle(timestamp, price, 100.0)
 
 
 @pytest.mark.parametrize("end", [END, None])

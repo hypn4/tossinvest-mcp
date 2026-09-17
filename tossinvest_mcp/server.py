@@ -20,7 +20,8 @@ from fastmcp.server.providers.openapi import MCPType, RouteMap
 from fastmcp.tools import Tool
 from mcp.types import ToolAnnotations
 
-from tossinvest_mcp.analytics import CandleCache, register_analytics
+from tossinvest_mcp.analytics import register_analytics
+from tossinvest_mcp.candle_cache import CandleCache
 from tossinvest_mcp.client import build_client
 from tossinvest_mcp.config import Settings
 from tossinvest_mcp.lifecycle import LifespanTransport
@@ -127,7 +128,7 @@ def build_server(
             assert cache is not None
             if managed is not None:
                 managed.open()
-            cache.open()
+            await cache.open()
             yield {}
         finally:
             # A cache close failure must not prevent HTTP cleanup. External clients
@@ -151,7 +152,7 @@ def build_server(
         validate_output=validate_output,
         lifespan=lifespan,
     )
-    cache = CandleCache(db_path=settings.cache_db_path if settings else None, lazy=True)
+    cache = CandleCache(db_path=settings.cache_db_path if settings else None)
     try:
         register_prompts(mcp)
         register_analytics(mcp, http_client, cache=cache)
