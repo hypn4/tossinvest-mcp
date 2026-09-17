@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
@@ -72,14 +73,34 @@ _SESSION_ALIAS = {
 
 # --- 작은 유틸 (순수) ---------------------------------------------------------
 def _f(x: Any) -> float | None:
-    try:
-        return float(x)
-    except (TypeError, ValueError):
+    """Optional finite number, never a boolean or an overflowing conversion."""
+    if isinstance(x, bool):
         return None
+    try:
+        value = float(x)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) else None
 
 
 def _r(x: Any, n: int = 4) -> float | None:
-    return round(x, n) if isinstance(x, (int, float)) else None
+    value = _f(x) if isinstance(x, (int, float)) else None
+    return round(value, n) if value is not None else None
+
+
+def _validate_candle_numbers(candles: list[dict[str, Any]]) -> None:
+    """Validate normalized OHLCV at computation and persistence boundaries.
+
+    Do not silently remove rows here: that would change both sampling and the
+    optimistic-lock baseline. HTTP parsing alone may skip explicitly missing rows.
+    """
+    for candle in candles:
+        for key in ("open", "high", "low", "close", "volume"):
+            value = candle.get(key)
+            if not isinstance(value, (int, float)) or _f(value) is None:
+                raise ValueError(f"Candle {key} must be a finite number")
+        if candle["volume"] < 0:
+            raise ValueError("Candle volume must be nonnegative")
 
 
 def _last(seq: list[Any]) -> Any | None:
@@ -102,28 +123,73 @@ def money_flow_index(
     volumes: list[float],
     period: int = 14,
 ) -> list[float] | None:
-    """Money Flow Index(거래량 가중 RSI). 봉이 period 이하이면 None."""
+    """MFI values; insufficient bars return None, subunit directional flow yields 0.
+
+    Zero follows TA-Lib's numerical convention, not necessarily an oversold state.
+    The dashboard separately checks whether the window has interpretable flow.
+    """
+    series = _money_flow_series(highs, lows, closes, volumes, period)
+    return [value for value, _ in series] if series is not None else None
+
+
+def _money_flow_series(
+    highs: list[float],
+    lows: list[float],
+    closes: list[float],
+    volumes: list[float],
+    period: int,
+) -> list[tuple[float, bool]] | None:
+    """Return (value, interpretable) for each window using one shared calculation."""
+    if isinstance(period, bool) or not isinstance(period, int) or period < 1:
+        raise ValueError("MFI period must be a positive integer")
+    if len({len(highs), len(lows), len(closes), len(volumes)}) != 1:
+        raise ValueError("MFI arrays must have the same length")
+    for series in (highs, lows, closes, volumes):
+        if any(
+            not isinstance(value, (int, float)) or _f(value) is None for value in series
+        ):
+            raise ValueError("MFI inputs must be finite numbers")
+    if any(value < 0 for value in volumes):
+        raise ValueError("MFI volume must be nonnegative")
     if len(closes) <= period:
         return None
     tp = [(h + low + c) / 3 for h, low, c in zip(highs, lows, closes)]
+    if any(not math.isfinite(value) for value in tp):
+        raise ValueError("MFI typical price must remain finite")
     pos = [tp[i] * volumes[i] if tp[i] > tp[i - 1] else 0.0 for i in range(1, len(tp))]
     neg = [tp[i] * volumes[i] if tp[i] < tp[i - 1] else 0.0 for i in range(1, len(tp))]
-    out: list[float] = []
+    out: list[tuple[float, bool]] = []
     for i in range(period - 1, len(pos)):
-        p = sum(pos[i - period + 1 : i + 1])
-        n = sum(neg[i - period + 1 : i + 1])
-        out.append(100.0 if n == 0 else 0.0 if p == 0 else 100 - 100 / (1 + p / n))
+        positive = sum(pos[i - period + 1 : i + 1])
+        negative = sum(neg[i - period + 1 : i + 1])
+        total = positive + negative
+        if not math.isfinite(total):
+            raise ValueError("MFI money flow must remain finite")
+        # TA-Lib v0.6.4, ta_MFI.c: total directional money flow below 1 yields 0.
+        interpretable = total >= 1.0
+        out.append(
+            (100.0 * (positive / total) if interpretable else 0.0, interpretable)
+        )
     return out
 
 
 # --- 캔들 파싱/정렬 (순수) ----------------------------------------------------
 def parse_candles(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """문자열 OHLCV -> float, 시각 오름차순 정렬. 결측 봉은 제외."""
+    """Parse finite OHLCV. Missing rows are skipped; malformed numbers reject the page."""
     parsed: list[dict[str, Any]] = []
     for row in rows:
-        o, h, low, c, v = (_f(row.get(k)) for k in _CANDLE_KEYS)
-        if None in (o, h, low, c, v):
-            continue
+        values = [row.get(key) for key in _CANDLE_KEYS]
+        converted = [_f(value) for value in values]
+        if any(
+            value is not None and number is None
+            for value, number in zip(values, converted)
+        ):
+            raise ValueError("Candle OHLCV must contain finite numbers, not booleans")
+        if converted[-1] is not None and converted[-1] < 0:
+            raise ValueError("Candle volume must be nonnegative")
+        if None in converted:
+            continue  # Only genuine missing values retain the previous skip policy.
+        o, h, low, c, v = converted
         parsed.append(
             {
                 "timestamp": row.get("timestamp"),
@@ -134,6 +200,7 @@ def parse_candles(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "volume": v,
             }
         )
+    _validate_candle_numbers(parsed)
     parsed.sort(key=lambda x: x["timestamp"] or "")
     return parsed
 
@@ -164,6 +231,7 @@ def compute_indicators(candles: list[dict[str, Any]]) -> dict[str, Any]:
 
     봉 부족/warmup 구간 지표는 null. 장기 지표 신뢰를 위해 최장 기간은 60 으로 제한한다.
     """
+    _validate_candle_numbers(candles)
     n = len(candles)
     if n == 0:
         return {"bars": 0, "note": "데이터 없음"}
@@ -198,10 +266,10 @@ def compute_indicators(candles: list[dict[str, Any]]) -> dict[str, Any]:
     )
     atr = _last_if(n > 14, lambda: ATR(period=14, input_values=ohlcv))
     obv = _last_if(n >= 2, lambda: OBV(input_values=ohlcv))
-    mfi_series = money_flow_index(
+    mfi_series = _money_flow_series(
         highs, lows, closes, [c["volume"] for c in candles], 14
     )
-    mfi = mfi_series[-1] if mfi_series else None
+    mfi, mfi_interpretable = mfi_series[-1] if mfi_series else (None, False)
 
     close = closes[-1]
     pct_b = None
@@ -291,7 +359,10 @@ def compute_indicators(candles: list[dict[str, Any]]) -> dict[str, Any]:
             **_volume_context(candles),
             "obv": _r(obv, 2),
             "mfi": _r(mfi, 2),
-            "mfi_state": _rsi_state(mfi),  # MFI 도 0~100, 동일 임계 해석
+            "mfi_state": _rsi_state(mfi) if mfi_interpretable else None,
+            "mfi_note": "방향성 자금흐름 부족으로 상태 판정 생략"
+            if mfi is not None and not mfi_interpretable
+            else None,
         },
         "range": {
             "period_high": _r(max(highs)),
@@ -360,6 +431,7 @@ def _select_session(
     없으면 _session_bars 갭 휴리스틱(KR 등). complete=False 면
     윈도가 세션 시작까지 못 닿아 고저가 불완전함을 뜻한다(조용한 잘림 방지 플래그).
     """
+    _validate_candle_numbers(candles)
     if session_start is not None:
         start = _parse_ts(session_start)
         end = _parse_ts(session_end) if session_end is not None else None
@@ -595,7 +667,7 @@ class _SqliteStore:
             "WHERE symbol=? AND interval=? ORDER BY timestamp",
             (symbol, interval),
         )
-        return [
+        candles = [
             {
                 "timestamp": r[0],
                 "open": r[1],
@@ -606,10 +678,13 @@ class _SqliteStore:
             }
             for r in cur.fetchall()
         ]
+        _validate_candle_numbers(candles)
+        return candles
 
     def upsert_candles(
         self, symbol: str, interval: str, bars: list[dict[str, Any]], now: float
     ) -> None:
+        _validate_candle_numbers(bars)
         self._conn.executemany(
             "INSERT INTO candles(symbol,interval,timestamp,open,high,low,close,volume,fetched_at) "
             "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(symbol,interval,timestamp) DO UPDATE SET "
@@ -650,6 +725,7 @@ class _SqliteStore:
         processes must not publish a snapshot based on superseded disk data.
         No database lock is held while awaiting HTTP pages.
         """
+        _validate_candle_numbers(replacement)
         with self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
             if self.load_candles(symbol, interval) != expected:
@@ -768,6 +844,7 @@ class CandleCache:
         replacement: list[dict[str, Any]],
     ) -> None:
         """Publish once; a conflict restarts the request instead of mixing generations."""
+        _validate_candle_numbers(replacement)
         replacement = replacement[-self._max_bars :]
         if self._store is not None:
             try:
@@ -800,6 +877,7 @@ class CandleCache:
         self, key: tuple[str, str], bars: list[dict[str, Any]]
     ) -> None:
         """Apply the same memory bounds to fresh data and disk restoration."""
+        _validate_candle_numbers(bars)
         if key not in self._candles:
             while len(self._candles) >= self._max_series:
                 self._candles.pop(next(iter(self._candles)))
@@ -980,7 +1058,10 @@ async def _fetch_candles(
         before = res.get("nextBefore") if isinstance(res, dict) else None
         if not before or not batch:
             break
-    parsed = parse_candles(rows)
+    try:
+        parsed = parse_candles(rows)
+    except ValueError as exc:
+        raise ToolError(f"잘못된 캔들 데이터: {exc}") from exc
     return parsed[-lookback:] if lookback else parsed
 
 
@@ -1028,7 +1109,10 @@ async def _collect_candle_snapshot(
         res = await _result(client, "/api/v1/candles", params)
         if not isinstance(res, dict):
             return [], None
-        parsed = parse_candles(res.get("candles", []))
+        try:
+            parsed = parse_candles(res.get("candles", []))
+        except ValueError as exc:
+            raise ToolError(f"잘못된 캔들 데이터: {exc}") from exc
         unique = {c["timestamp"]: c for c in parsed}
         return sorted(unique.values(), key=lambda c: c["timestamp"]), res.get(
             "nextBefore"
