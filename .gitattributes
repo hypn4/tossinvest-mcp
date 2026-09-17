@@ -1,0 +1,4 @@
+# Pinned upstream documents are compared byte-for-byte by refresh_spec --check.
+# Disable checkout newline conversion, including on Windows.
+tossinvest_mcp/spec/openapi.json -text
+tossinvest_mcp/spec/overview.md -text

@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -18,7 +20,7 @@ from fastmcp.server.providers.openapi import MCPType, RouteMap
 from fastmcp.tools import Tool
 from mcp.types import ToolAnnotations
 
-from tossinvest_mcp.analytics import register_analytics
+from tossinvest_mcp.analytics import CandleCache, register_analytics
 from tossinvest_mcp.client import build_client
 from tossinvest_mcp.config import Settings
 from tossinvest_mcp.prompts import register_prompts
@@ -105,9 +107,28 @@ def build_server(
     spec = load_spec()
     if settings is None and client is None:
         settings = Settings()  # type: ignore[call-arg]  # .env/환경변수에서 로드
+    owns_client = client is None
     if client is None:
         assert settings is not None
         client = build_client(settings)
+    http_client = client
+    cache: CandleCache | None = None
+
+    @asynccontextmanager
+    async def lifespan(_server: FastMCP) -> AsyncIterator[dict[str, Any]]:
+        try:
+            assert cache is not None
+            cache.open()
+            yield {}
+        finally:
+            # A cache close failure must not prevent HTTP cleanup. External clients
+            # belong to the caller and must remain usable after this server stops.
+            try:
+                if cache is not None:
+                    cache.close()
+            finally:
+                if owns_client:
+                    await http_client.aclose()
 
     enable_trading = settings.enable_trading if settings else False
     validate_output = settings.validate_output if settings else True
@@ -119,9 +140,13 @@ def build_server(
         route_maps=_route_maps(enable_trading=enable_trading),
         mcp_component_fn=_annotate_component,
         validate_output=validate_output,
+        lifespan=lifespan,
     )
-    register_prompts(mcp)
-    register_analytics(
-        mcp, client, db_path=settings.cache_db_path if settings else None
-    )
+    cache = CandleCache(db_path=settings.cache_db_path if settings else None)
+    try:
+        register_prompts(mcp)
+        register_analytics(mcp, http_client, cache=cache)
+    except BaseException:
+        cache.close()
+        raise
     return mcp

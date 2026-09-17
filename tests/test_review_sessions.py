@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 import pytest
 from fastmcp import Client, FastMCP
+from fastmcp.exceptions import ToolError
 
 from tossinvest_mcp import analytics as a
 
@@ -190,3 +191,116 @@ def test_sparse_minute_gaps_do_not_use_overnight_as_sampling_interval(
 def test_sparse_zero_or_one_bar_unchanged(count: int) -> None:
     candles = [bar("2026-09-16T09:01:00+09:00")][:count]
     assert a._session_bars(candles) == candles
+
+
+@pytest.mark.parametrize("tool_name", ["analyze_indicators", "intraday_vwap"])
+@pytest.mark.parametrize(
+    "mode", ["http-error", "missing-window", "malformed", "kr", "ambiguous"]
+)
+@pytest.mark.parametrize("requested", ["after", "auto"])
+async def test_unresolved_sessions_never_silently_replace_explicit_selection(
+    monkeypatch: pytest.MonkeyPatch,
+    tool_name: str,
+    mode: str,
+    requested: str,
+) -> None:
+    now = datetime.fromisoformat("2026-09-16T17:00:00-04:00").timestamp()
+    monkeypatch.setattr(a.time, "time", lambda: now)
+    symbol = "005930" if mode == "kr" else "0101N0" if mode == "ambiguous" else "AAPL"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/stocks":
+            return httpx.Response(
+                200, json={"result": [{"symbol": symbol, "currency": "KRW"}]}
+            )
+        if request.url.path == "/api/v1/market-calendar/US":
+            if mode == "http-error":
+                return httpx.Response(503, json={"error": {"message": "unavailable"}})
+            data: dict[str, Any] = {}
+            if mode == "malformed":
+                data = {
+                    "today": {
+                        "afterMarket": {"startTime": "invalid", "endTime": "invalid"}
+                    }
+                }
+            return httpx.Response(200, json={"result": data})
+        assert request.url.path == "/api/v1/candles"
+        # These are premarket bars, never an acceptable replacement for 'after'.
+        return httpx.Response(
+            200,
+            json={
+                "result": {
+                    "candles": [
+                        {
+                            "timestamp": "2026-09-16T09:21:00-04:00",
+                            "openPrice": "10",
+                            "highPrice": "10",
+                            "lowPrice": "10",
+                            "closePrice": "10",
+                            "volume": "1",
+                        }
+                    ],
+                    "nextBefore": None,
+                }
+            },
+        )
+
+    async with httpx.AsyncClient(
+        base_url="https://api.test", transport=httpx.MockTransport(handler)
+    ) as http:
+        mcp = FastMCP("session-resolution")
+        a.register_analytics(mcp, http)
+        arguments: dict[str, Any] = {"symbol": symbol, "session": requested}
+        if tool_name == "analyze_indicators":
+            arguments["interval"] = "1m"
+        async with Client(mcp) as client:
+            if requested != "auto":
+                with pytest.raises(ToolError, match="세션"):
+                    await client.call_tool(tool_name, arguments)
+            else:
+                response = await client.call_tool(tool_name, arguments)
+                result = response.data
+                summary = (
+                    result["session"] if tool_name == "analyze_indicators" else result
+                )
+                assert result["session_resolution"] == "gap_heuristic"
+                assert summary["name"] is None
+                assert summary["in_progress"] is None
+                assert summary["bars_in_session"] == 1
+
+
+@pytest.mark.parametrize("tool_name", ["analyze_indicators", "intraday_vwap"])
+@pytest.mark.parametrize("requested", ["after", "auto"])
+async def test_empty_candles_distinguish_known_session_from_no_data(
+    monkeypatch: pytest.MonkeyPatch,
+    tool_name: str,
+    requested: str,
+) -> None:
+    now = datetime.fromisoformat("2026-09-16T17:00:00-04:00").timestamp()
+    monkeypatch.setattr(a.time, "time", lambda: now)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        result = (
+            calendar()
+            if "market-calendar" in request.url.path
+            else {"candles": [], "nextBefore": None}
+        )
+        return httpx.Response(200, json={"result": result})
+
+    async with httpx.AsyncClient(
+        base_url="https://api.test", transport=httpx.MockTransport(handler)
+    ) as http:
+        mcp = FastMCP("empty-session")
+        a.register_analytics(mcp, http)
+        arguments: dict[str, Any] = {"symbol": "AAPL", "session": requested}
+        if tool_name == "analyze_indicators":
+            arguments["interval"] = "1m"
+        async with Client(mcp) as client:
+            response = await client.call_tool(tool_name, arguments)
+    result = response.data
+    summary = result["session"] if tool_name == "analyze_indicators" else result
+    assert summary["bars_in_session"] == 0
+    assert result["session_resolution"] == (
+        "calendar" if requested == "after" else "no_data"
+    )
+    assert summary["name"] == ("afterMarket" if requested == "after" else None)

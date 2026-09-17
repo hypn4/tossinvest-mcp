@@ -689,13 +689,18 @@ class CandleCache:
         self._max_bars = max_bars
         self._max_series = max_series
         self._calendar_ttl = calendar_ttl
+        self._db_path = db_path
+        self._retention_seconds = retention_seconds
         self._store: _SqliteStore | None = None
-        if db_path is not None:
+        self.open()
+
+    def open(self) -> None:
+        """Open persistence on startup, including a reused server's next lifespan."""
+        if self._store is None and self._db_path is not None:
             try:
-                self._store = _SqliteStore(db_path, retention_seconds)
+                self._store = _SqliteStore(self._db_path, self._retention_seconds)
             except Exception as exc:  # 손상/권한 등 → 인메모리 폴백
                 logger.warning("캔들 캐시 SQLite 비활성(인메모리 폴백): %s", exc)
-                self._store = None
 
     def get_candles(self, symbol: str, interval: str) -> list[dict[str, Any]]:
         key = (symbol, interval)
@@ -706,8 +711,17 @@ class CandleCache:
                 logger.warning("캔들 캐시 로드 실패(%s/%s): %s", symbol, interval, exc)
                 loaded = []
             if loaded:
-                self._candles[key] = loaded[-self._max_bars :]
+                self._remember_series(key, loaded)
         return self._candles.get(key, [])
+
+    def _remember_series(
+        self, key: tuple[str, str], bars: list[dict[str, Any]]
+    ) -> None:
+        """Apply the same memory bounds to fresh data and disk restoration."""
+        if key not in self._candles:
+            while len(self._candles) >= self._max_series:
+                self._candles.pop(next(iter(self._candles)))
+        self._candles[key] = bars[-self._max_bars :]
 
     def extend_candles(
         self, symbol: str, interval: str, bars: list[dict[str, Any]]
@@ -717,11 +731,7 @@ class CandleCache:
         for c in bars:
             merged[c["timestamp"]] = c
         out = sorted(merged.values(), key=lambda c: c["timestamp"])
-        if len(out) > self._max_bars:
-            out = out[-self._max_bars :]
-        if key not in self._candles and len(self._candles) >= self._max_series:
-            self._candles.pop(next(iter(self._candles)))  # 가장 먼저 들어온 시리즈 폐기
-        self._candles[key] = out
+        self._remember_series(key, out)
         if self._store is not None and bars:
             try:
                 self._store.upsert_candles(symbol, interval, bars, time.time())
@@ -765,6 +775,7 @@ class CandleCache:
         """SQLite 연결을 닫는다. 인메모리 모드(db_path 미설정)면 no-op."""
         if self._store is not None:
             self._store.close()
+            self._store = None
 
 
 def _merge_for_lookback(
@@ -772,21 +783,22 @@ def _merge_for_lookback(
     fresh_page: list[dict[str, Any]],
     lookback: int,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str | None]:
-    """캐시된 닫힌 봉 + 방금 받은 최신 페이지로 (반환봉, 신규 캐시봉, 역fetch 기준시각) 계산.
+    """(시각순 고유 봉, 신규/정정 확정 봉, 과거 조회 기준시각)을 반환한다.
 
-    fresh_page 의 마지막 원소는 라이브(진행 중) 봉으로 캐시하지 않는다. 반환봉 수가
-    lookback 에 못 미치면 need_before(가장 오래된 보유 봉 timestamp)로 역방향 추가 fetch
-    를 알린다. 순수 함수(네트워크 없음).
+    최신 시각의 봉은 중복 출현해도 라이브로 취급해 저장하지 않는다. 이미 확정된 최신
+    봉보다 늦지 않은 페이지는 지연 응답으로 간주해 무시한다. 가격 기준 혼합을 막는
+    일관성 검사는 호출자가 담당한다. 순수 함수(네트워크 없음).
     """
-    closed_fresh = fresh_page[:-1]
-    live = fresh_page[-1:]  # 0 또는 1개
-    seen = {c["timestamp"] for c in cached_closed}
-    closed_to_add = [c for c in closed_fresh if c["timestamp"] not in seen]
+    fresh_by_ts = {c["timestamp"]: c for c in fresh_page}
+    fresh = sorted(fresh_by_ts.values(), key=lambda c: c["timestamp"])
+    if _snapshot_is_stale(cached_closed, fresh):
+        fresh = []
+    closed_fresh = fresh[:-1]
     merged = {c["timestamp"]: c for c in cached_closed}
-    for c in closed_fresh:
+    closed_to_add = [c for c in closed_fresh if merged.get(c["timestamp"]) != c]
+    for c in fresh:
         merged[c["timestamp"]] = c
-    closed_sorted = sorted(merged.values(), key=lambda c: c["timestamp"])
-    available = closed_sorted + list(live)
+    available = sorted(merged.values(), key=lambda c: c["timestamp"])
     result = available[-lookback:]
     need_before = (
         available[0]["timestamp"] if available and len(available) < lookback else None
@@ -794,32 +806,36 @@ def _merge_for_lookback(
     return result, closed_to_add, need_before
 
 
+def _snapshot_is_stale(
+    cached_closed: list[dict[str, Any]], fresh_page: list[dict[str, Any]]
+) -> bool:
+    """A page cannot make an already-confirmed bar live again."""
+    return bool(cached_closed and fresh_page) and max(
+        c["timestamp"] for c in fresh_page
+    ) <= max(c["timestamp"] for c in cached_closed)
+
+
 def _overlap_consistent(
     cached_closed: list[dict[str, Any]], fresh_page: list[dict[str, Any]]
 ) -> bool | None:
-    """캐시된 닫힌 봉과 방금 받은 최신 페이지에서 '겹치는 가장 최근 봉'의 OHLC 일치 여부.
+    """겹치는 모든 확정 봉의 OHLC가 일치하는지 검사한다.
 
-    조정가격(split/dividend) 소급 재조정 감지용. True=겹침+일치(조정 기준 동일 → 캐시 신뢰),
-    False=겹침+불일치(재조정 → 캐시 폐기), None=겹침 없음(검증 불가, 보통 교차일 갭 → 캐시 폐기).
-    순수 함수. 영속 캐시가 조정 전 옛 봉을 새 조정 최신 페이지와 병합해 지표를 오염시키는 것을 막는다.
-    OHLC 를 프록시로 쓴다(가격은 그대로고 거래량만 재산정되는 드문 경우는 못 잡음: VWAP 만 영향).
-    인메모리/파일 모드 모두에 적용돼, 겹침 없는 드문 경우의 비연속 윈도도 함께 정리한다(부수 효과).
+    어느 봉이든 가격이 달라지면 재조정 범위를 알 수 없으므로 캐시를 폐기하고 재구성한다.
+    거래량만 달라지면 전체 가격 시리즈는 유지하고 _merge_for_lookback이 정정값을 저장한다.
+    None은 확정 봉의 겹침이 없어 가격 기준을 검증할 수 없음을 뜻한다.
     """
     if not cached_closed or not fresh_page:
         return None
-    fresh_by_ts = {
-        c["timestamp"]: c for c in fresh_page[:-1]
-    }  # 라이브(마지막) 봉 제외: 닫힌 봉만 비교
-    for c in reversed(cached_closed):
+    latest = max(c["timestamp"] for c in fresh_page)
+    fresh_by_ts = {c["timestamp"]: c for c in fresh_page if c["timestamp"] != latest}
+    matched = False
+    for c in cached_closed:
         f = fresh_by_ts.get(c["timestamp"])
         if f is not None:
-            return (
-                c["open"] == f["open"]
-                and c["high"] == f["high"]
-                and c["low"] == f["low"]
-                and c["close"] == f["close"]
-            )
-    return None
+            matched = True
+            if any(c[key] != f[key] for key in ("open", "high", "low", "close")):
+                return False
+    return True if matched else None
 
 
 # --- fetch (httpx, 순수 계산과 분리) ------------------------------------------
@@ -916,6 +932,9 @@ async def _fetch_candles_cached(
 
     fresh, cursor = await page(None)  # 최신 페이지: 항상 신선
     cached = cache.get_candles(symbol, interval)
+    if _snapshot_is_stale(cached, fresh):
+        # 지연된 스냅샷의 가격/커서로 더 최신 캐시를 폐기하거나 재구성하지 않는다.
+        return _merge_for_lookback(cached, [], lookback)[0]
     # fresh 가 비면(일시적 빈 응답) 검증/병합 대상이 없으므로 캐시를 폐기하지 않고 그대로 서빙한다.
     if cached and fresh and _overlap_consistent(cached, fresh) is not True:
         # 조정가격 재조정(가격 불연속) 또는 검증 불가(겹침 없음) → 캐시 폐기 후 fresh 기준 재구성
@@ -948,47 +967,63 @@ async def _session_anchor(
 ) -> tuple[str | None, str | None, str | None, str | None]:
     """선택 세션 윈도를 시장 캘린더로 해석한다 → (start, end, name, active_name).
 
-    US 종목만 캘린더 앵커. KR/결측/호출 실패 시 (None,None,None,None) → 호출자가 갭
-    휴리스틱으로 폴백한다. 숫자가 섞인 티커는 종목 정보로 시장을 확인한다(예: KR 0101N0).
-    cache 주입 시 market 별 TTL 로 캘린더를 재사용한다.
-    auto 는 최신 분봉의 소속 세션, 명시 세션은 현재 시각 이전에 시작한 최신 인스턴스다.
-    active_name 은 데이터 지연 여부와 무관하게 현재 시각 기준이다. now 는 epoch 초.
+    US 종목만 캘린더 앵커. 명시 세션을 해석할 수 없으면 오류를 반환하며 다른 세션으로
+    대체하지 않는다. auto에서만 KR/결측/호출 실패 시 갭 휴리스틱으로 폴백한다.
+    숫자가 섞인 티커는 종목 정보로 시장을 확인한다(예: KR 0101N0).
+    auto는 최신 분봉의 소속 세션, 명시 세션은 현재 시각 이전에 시작한 최신 인스턴스다.
+    active_name은 데이터 지연 여부와 무관하게 현재 시각 기준이다. now는 epoch 초.
     """
-    if not candles or symbol.isdigit():  # 기존 숫자형 KR 코드는 조회 없이 폴백
+
+    def unavailable(
+        reason: str, active: str | None = None
+    ) -> tuple[None, None, None, str | None]:
+        if requested != "auto":
+            raise ToolError(
+                f"요청한 US 세션({requested})을 확인할 수 없습니다: {reason}. "
+                "다른 세션 데이터로 대체하지 않습니다."
+            )
+        return None, None, None, active
+
+    if not candles and requested == "auto":
         return None, None, None, None
+    if symbol.isdigit():
+        return unavailable("국내 종목에는 session=auto를 사용하세요")
     if any(char.isdigit() for char in symbol):
         # 영문이 포함됐다는 이유만으로 US 로 분류하면 국내 종목에 잘못된 세션이 적용된다.
         # 모호한 심볼만 조회하므로 일반 US 티커에는 추가 요청이 없다.
         try:
             stocks = await _result(client, "/api/v1/stocks", {"symbols": symbol})
         except Exception:
-            return None, None, None, None
+            return unavailable("종목의 시장을 조회하지 못했습니다")
         if not isinstance(stocks, list) or not any(
             isinstance(stock, dict)
             and str(stock.get("symbol", "")).upper() == symbol.upper()
             and stock.get("currency") == "USD"
             for stock in stocks
         ):
-            return None, None, None, None
+            return unavailable("US 종목으로 확인되지 않았습니다")
     now = time.time() if now is None else now
     wall_clock = datetime.fromtimestamp(now, timezone.utc)
-    cal = cache.get_calendar("US", now) if cache is not None else None
-    if cal is None:
-        try:
+    try:
+        cal = cache.get_calendar("US", now) if cache is not None else None
+        fetched = cal is None
+        if fetched:
             cal = await _result(client, "/api/v1/market-calendar/US", {})
-        except Exception:
-            return None, None, None, None
-        if cache is not None:
+        windows = _session_windows(cal)
+        # 분봉은 종료 시각 표기다. 명시 세션은 봉이 전혀 없어도 실제 현재 시각으로 선택한다.
+        reference = (
+            _minute_start(candles[-1]["timestamp"])
+            if requested == "auto"
+            else wall_clock
+        )
+        chosen, _ = _resolve_session(windows, reference, requested)
+        _, active = _resolve_session(windows, wall_clock, "auto")
+        if fetched and windows and cache is not None:
             cache.set_calendar("US", cal, now)
-    windows = _session_windows(cal)
-    latest_end = candles[-1]["timestamp"]
-    # 경계에 끝나는 봉은 직전 세션 소속이다. 새 세션에 봉이 없는데 auto 가 넘어가지 않도록 한다.
-    reference = _minute_start(latest_end) if requested == "auto" else wall_clock
-    chosen, _ = _resolve_session(windows, reference, requested)
-    # 지연 데이터나 아직 닫히지 않은 분봉의 종료 표기를 실제 현재 시각으로 오인하지 않는다.
-    _, active = _resolve_session(windows, wall_clock, "auto")
+    except Exception:
+        return unavailable("유효한 시장 캘린더를 조회하지 못했습니다")
     if chosen is None:
-        return None, None, None, active
+        return unavailable("캘린더에 해당 세션 구간이 없습니다", active)
     return chosen["start"], chosen["end"], chosen["name"], active
 
 
@@ -1002,13 +1037,18 @@ def _session_in_progress(start: str | None, end: str | None, now: float) -> bool
 
 # --- 등록 --------------------------------------------------------------------
 def register_analytics(
-    mcp: FastMCP, client: httpx.AsyncClient, db_path: str | None = None
-) -> None:
-    """계산형 분석 툴을 서버에 등록한다(모두 읽기 전용, 항상 노출).
+    mcp: FastMCP,
+    client: httpx.AsyncClient,
+    db_path: str | None = None,
+    *,
+    cache: CandleCache | None = None,
+) -> CandleCache:
+    """읽기 전용 분석 툴을 등록하고 소유자가 종료 시 닫아야 하는 캐시를 반환한다.
 
-    db_path 가 주어지면 캔들/캘린더 캐시를 SQLite 파일에 영속한다(opt-in, rate-limit 완화).
+    서버 수명주기가 관리하는 cache를 주입할 수 있다. 독립 등록 시 db_path로 생성한다.
     """
-    cache = CandleCache(db_path=db_path)
+    if cache is None:
+        cache = CandleCache(db_path=db_path)
 
     @mcp.tool(annotations=_READ_ONLY)
     async def analyze_indicators(
@@ -1035,7 +1075,8 @@ def register_analytics(
             Field(
                 description="1m 세션 선택: auto=최신 분봉이 속한 세션, "
                 "day/pre/regular/after=현재 시각 이전에 시작한 최신 US 해당 세션. interval=1m 에만 적용. "
-                "지표 대시보드는 롤링 윈도라 session 과 무관하게 동일하고, session.* 와 VWAP 만 선택 세션을 반영한다."
+                "지표 대시보드는 롤링 윈도라 session 과 무관하게 동일하고, session.* 와 VWAP 만 선택 세션을 반영한다. "
+                "명시 세션을 해석할 수 없으면 다른 세션으로 대체하지 않고 오류를 반환한다."
             ),
         ] = "auto",
     ) -> dict[str, Any]:
@@ -1079,6 +1120,11 @@ def register_analytics(
                 "interval": interval,
                 "requested_session": session,
                 "active_session": active,
+                "session_resolution": "calendar"
+                if name is not None
+                else "gap_heuristic"
+                if candles
+                else "no_data",
                 **compute_indicators(candles),
                 "session": sess,
             }
@@ -1093,7 +1139,8 @@ def register_analytics(
             Field(
                 description="세션 선택: auto=최신 분봉이 속한 세션, "
                 "day/pre/regular/after=현재 시각 이전에 시작한 최신 US 해당 세션. "
-                "해당 세션에 데이터가 없으면 이전 날짜 봉으로 대체하지 않는다."
+                "해당 세션에 데이터가 없으면 이전 날짜 봉으로 대체하지 않는다. "
+                "명시 세션의 캘린더 해석 실패는 오류이며, 추정 폴백은 auto에만 허용한다."
             ),
         ] = "auto",
     ) -> dict[str, Any]:
@@ -1114,6 +1161,11 @@ def register_analytics(
             "requested_session": session,
             "active_session": active,
             "name": name,
+            "session_resolution": "calendar"
+            if name is not None
+            else "gap_heuristic"
+            if candles
+            else "no_data",
         }
         if res is not None:
             out.update(res)
@@ -1187,3 +1239,5 @@ def register_analytics(
         if unavailable:
             facts["unavailable"] = unavailable
         return {"symbol": symbol, **facts}
+
+    return cache

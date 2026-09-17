@@ -212,7 +212,12 @@ def test_symlink_target_is_not_replaced(
     (target / "overview.md").unlink()
     external = target.parent / "external.md"
     external.write_bytes(old)
-    (target / "overview.md").symlink_to(external)
+    try:
+        (target / "overview.md").symlink_to(external)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows runner has no symlink creation privilege")
+        raise
     before = contents(target)
     responses(monkeypatch)
     with pytest.raises(ValueError, match="symlink"):

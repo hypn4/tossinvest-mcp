@@ -7,10 +7,12 @@ on:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13"]
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v6
 
@@ -32,6 +34,10 @@ jobs:
       - name: Type check (pyright)
         run: uv run pyright
 
-      # E2E(-m e2e)는 실 자격증명이 필요하므로 CI 에서 제외한다.
-      - name: Test (unit/integration)
-        run: uv run pytest -m "not e2e"
+      # 기본 실행 자체가 E2E를 skip하고 실제 HTTP 전송을 차단해야 한다.
+      - name: Test (offline; resource leaks are errors)
+        run: uv run pytest -W error::ResourceWarning -W error::pytest.PytestUnraisableExceptionWarning
+
+      - name: Build distributions
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14'
+        run: uv build

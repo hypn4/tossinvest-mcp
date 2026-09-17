@@ -1,7 +1,8 @@
 """E2E 검증: 실제 토스증권 API 호출(읽기 전용).
 
 `.env` 또는 환경변수에 TOSS_CLIENT_ID/TOSS_CLIENT_SECRET 이 있어야 실행되며,
-없으면 자동 skip 된다. `uv run pytest -m e2e` 로 명시 실행 권장.
+없으면 자동 skip 된다. 자격증명이 있어도 기본 실행에서는 skip되며,
+`uv run pytest --run-e2e -m e2e` 로 명시적으로 허용해야 한다.
 
 주문 계열(createOrder/modifyOrder/cancelOrder)은 실거래/실자금이 발생하므로
 여기서 절대 호출하지 않는다. 읽기 전용 엔드포인트만 검증한다.
