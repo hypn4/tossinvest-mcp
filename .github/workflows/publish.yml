@@ -1,13 +1,23 @@
 name: Publish
 
-# v* 태그 push 시 빌드 후 PyPI 로 직접 배포.
+# v* 태그의 동일 커밋을 9개 환경에서 검증한 후 빌드·배포.
 # 버전은 git 태그에서 도출됨(hatch-vcs). 인증은 PyPI Trusted Publishing(OIDC).
 on:
   push:
     tags: ["v*"]
 
+permissions:
+  contents: read
+
 jobs:
+  validate:
+    # Local reusable workflow is resolved at this tag's commit, not at main.
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   build:
+    needs: validate
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6

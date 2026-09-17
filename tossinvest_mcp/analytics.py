@@ -40,6 +40,8 @@ from talipp.indicators import (
 )
 from talipp.ohlcv import OHLCVFactory
 
+from tossinvest_mcp.timestamps import timestamp_datetime, utc_key
+
 logger = logging.getLogger(__name__)
 
 _READ_ONLY = ToolAnnotations(
@@ -101,6 +103,34 @@ def _validate_candle_numbers(candles: list[dict[str, Any]]) -> None:
                 raise ValueError(f"Candle {key} must be a finite number")
         if candle["volume"] < 0:
             raise ValueError("Candle volume must be nonnegative")
+
+
+def _candle_key(candle: dict[str, Any]) -> str:
+    return utc_key(candle.get("timestamp"))
+
+
+def _normalize_candles(candles: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Validate before mutation; last occurrence wins for one UTC instant.
+
+    Preserve source timestamps so local-midnight daily bars retain their trading
+    dates. Keys and order, never display strings, determine candle identity.
+    """
+    if not isinstance(candles, list) or any(not isinstance(c, dict) for c in candles):
+        raise ValueError("Candles must be a list of objects")
+    _validate_candle_numbers(candles)
+    by_instant = {_candle_key(c): dict(c) for c in candles}
+    return [by_instant[key] for key in sorted(by_instant)]
+
+
+def _percentage_change(
+    latest: float, reference: float | None
+) -> tuple[float | None, str | None]:
+    if reference is None:
+        return None, "비교할 봉 부족"
+    if reference == 0:
+        return None, "기준 가격이 0이므로 등락률을 정의할 수 없음"
+    value = _r((latest / reference - 1) * 100, 2)
+    return value, None if value is not None else "계산 범위를 벗어난 등락률"
 
 
 def _last(seq: list[Any]) -> Any | None:
@@ -176,8 +206,11 @@ def _money_flow_series(
 # --- 캔들 파싱/정렬 (순수) ----------------------------------------------------
 def parse_candles(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Parse finite OHLCV. Missing rows are skipped; malformed numbers reject the page."""
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError("Candles must be a list of objects")
     parsed: list[dict[str, Any]] = []
     for row in rows:
+        utc_key(row.get("timestamp"))  # validate even when OHLCV is explicitly missing
         values = [row.get(key) for key in _CANDLE_KEYS]
         converted = [_f(value) for value in values]
         if any(
@@ -200,9 +233,7 @@ def parse_candles(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "volume": v,
             }
         )
-    _validate_candle_numbers(parsed)
-    parsed.sort(key=lambda x: x["timestamp"] or "")
-    return parsed
+    return _normalize_candles(parsed)
 
 
 def _ohlcv(candles: list[dict[str, Any]]) -> Any:
@@ -231,7 +262,7 @@ def compute_indicators(candles: list[dict[str, Any]]) -> dict[str, Any]:
 
     봉 부족/warmup 구간 지표는 null. 장기 지표 신뢰를 위해 최장 기간은 60 으로 제한한다.
     """
-    _validate_candle_numbers(candles)
+    candles = _normalize_candles(candles)
     n = len(candles)
     if n == 0:
         return {"bars": 0, "note": "데이터 없음"}
@@ -295,12 +326,18 @@ def compute_indicators(candles: list[dict[str, Any]]) -> dict[str, Any]:
             else "혼조"
         )
 
+    pct_1bar, pct_1bar_note = _percentage_change(close, closes[-2] if n >= 2 else None)
+    pct_period, pct_period_note = _percentage_change(
+        close, closes[0] if n >= 2 else None
+    )
     return {
         "bars": n,
         "latest": {"close": _r(close), "timestamp": candles[-1]["timestamp"]},
         "change": {
-            "pct_1bar": _r((closes[-1] / closes[-2] - 1) * 100, 2) if n >= 2 else None,
-            "pct_period": _r((closes[-1] / closes[0] - 1) * 100, 2) if n >= 2 else None,
+            "pct_1bar": pct_1bar,
+            "pct_period": pct_period,
+            "pct_1bar_note": pct_1bar_note,
+            "pct_period_note": pct_period_note,
         },
         "trend": {
             "ema12": _r(ema12),
@@ -392,7 +429,11 @@ def _adx_state(v: float | None) -> str | None:
 
 # --- 세션 앵커/VWAP (순수) ----------------------------------------------------
 def _parse_ts(value: Any) -> datetime:
-    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if isinstance(value, datetime):
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Candle timestamp must have an explicit UTC offset")
+        return value
+    return timestamp_datetime(value)
 
 
 def _minute_start(timestamp: Any) -> datetime:
@@ -409,6 +450,7 @@ def _session_bars(candles: list[dict[str, Any]]) -> list[dict[str, Any]]:
     없어 경계를 못 찾으므로(전체 반환), 이때는 _resolve_session 으로 정규장 시작을
     명시 앵커해야 한다(_select_session 참조).
     """
+    candles = _normalize_candles(candles)
     if len(candles) < 2:
         return candles
     times = [_parse_ts(c["timestamp"]) for c in candles]
@@ -431,7 +473,7 @@ def _select_session(
     없으면 _session_bars 갭 휴리스틱(KR 등). complete=False 면
     윈도가 세션 시작까지 못 닿아 고저가 불완전함을 뜻한다(조용한 잘림 방지 플래그).
     """
-    _validate_candle_numbers(candles)
+    candles = _normalize_candles(candles)
     if session_start is not None:
         start = _parse_ts(session_start)
         end = _parse_ts(session_end) if session_end is not None else None
@@ -631,13 +673,13 @@ def summarize_microstructure(
 _MAX_PAGES = 10  # 캐시 역방향 페이지네이션 가드(200*10=2000봉)
 _CANDLE_RETENTION = 7 * 86400.0  # 디스크 보존창(초). 이보다 오래 미재조회된 봉은 prune.
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS candles(
-  symbol TEXT, interval TEXT, timestamp TEXT,
-  open REAL, high REAL, low REAL, close REAL, volume REAL, fetched_at REAL,
-  PRIMARY KEY (symbol, interval, timestamp)
-);
-CREATE TABLE IF NOT EXISTS calendar(market TEXT PRIMARY KEY, payload TEXT, fetched_at REAL);
+_CANDLE_SCHEMA = """
+CREATE TABLE {table}(
+  symbol TEXT NOT NULL, interval TEXT NOT NULL, instant TEXT NOT NULL,
+  timestamp TEXT NOT NULL, open REAL, high REAL, low REAL, close REAL,
+  volume REAL, fetched_at REAL,
+  PRIMARY KEY (symbol, interval, instant)
+)
 """
 
 
@@ -655,18 +697,75 @@ class _SqliteStore:
         try:
             self._conn.execute("PRAGMA journal_mode=WAL")  # 다중 프로세스 공존
             self._conn.execute("PRAGMA busy_timeout=5000")
-            self._conn.executescript(_SCHEMA)  # 손상 파일이면 여기서 예외
-        except Exception:
-            self._conn.close()  # connect 는 지연 성공 → 이후 실패 시 연결 누수 방지
+            self._initialize_schema()
+        except BaseException:
+            self._conn.close()  # also release locks if schema migration is interrupted
             raise
         self._retention = retention_seconds
 
+    def _initialize_schema(self) -> None:
+        """Atomically migrate legacy source-string keys, keeping local-date labels.
+
+        Validation, alias reconciliation and the table swap share one transaction.
+        A malformed entry or interrupt rolls back the entire migration. Stop old
+        server versions before sharing the upgraded database with new processes.
+        """
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            columns = {
+                row[1] for row in self._conn.execute("PRAGMA table_info(candles)")
+            }
+            if not columns:
+                self._conn.execute(_CANDLE_SCHEMA.format(table="candles"))
+            elif "instant" not in columns:
+                rows = self._conn.execute(
+                    "SELECT symbol, interval, timestamp, open, high, low, close, volume, fetched_at "
+                    "FROM candles ORDER BY fetched_at, timestamp"
+                ).fetchall()
+                migrated: dict[tuple[str, str, str], tuple[Any, ...]] = {}
+                for symbol, interval, timestamp, o, h, low, c, volume, fetched in rows:
+                    candle = {
+                        "timestamp": timestamp,
+                        "open": o,
+                        "high": h,
+                        "low": low,
+                        "close": c,
+                        "volume": volume,
+                    }
+                    _normalize_candles([candle])
+                    if _f(fetched) is None:
+                        raise ValueError("Legacy candle fetched_at must be finite")
+                    key = (symbol, interval, _candle_key(candle))
+                    record = (*key, timestamp, o, h, low, c, volume, fetched)
+                    previous = migrated.get(key)
+                    if (
+                        previous is not None
+                        and previous[-1] == fetched
+                        and previous[4:9] != record[4:9]
+                    ):
+                        raise ValueError(
+                            "Conflicting legacy candle aliases have no newer observation"
+                        )
+                    migrated[key] = record
+                self._conn.execute(_CANDLE_SCHEMA.format(table="candles_migrating"))
+                self._conn.executemany(
+                    "INSERT INTO candles_migrating VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    migrated.values(),
+                )
+                self._conn.execute("DROP TABLE candles")
+                self._conn.execute("ALTER TABLE candles_migrating RENAME TO candles")
+            self._conn.execute(
+                "CREATE TABLE IF NOT EXISTS calendar("
+                "market TEXT PRIMARY KEY, payload TEXT, fetched_at REAL)"
+            )
+
     def load_candles(self, symbol: str, interval: str) -> list[dict[str, Any]]:
         cur = self._conn.execute(
-            "SELECT timestamp, open, high, low, close, volume FROM candles "
-            "WHERE symbol=? AND interval=? ORDER BY timestamp",
+            "SELECT timestamp, open, high, low, close, volume, instant FROM candles "
+            "WHERE symbol=? AND interval=? ORDER BY instant",
             (symbol, interval),
         )
+        rows = cur.fetchall()
         candles = [
             {
                 "timestamp": r[0],
@@ -676,19 +775,23 @@ class _SqliteStore:
                 "close": r[4],
                 "volume": r[5],
             }
-            for r in cur.fetchall()
+            for r in rows
         ]
-        _validate_candle_numbers(candles)
-        return candles
+        for candle, row in zip(candles, rows):
+            if _candle_key(candle) != row[6]:
+                raise ValueError(
+                    "Stored candle timestamp disagrees with its UTC identity"
+                )
+        return _normalize_candles(candles)
 
     def upsert_candles(
         self, symbol: str, interval: str, bars: list[dict[str, Any]], now: float
     ) -> None:
-        _validate_candle_numbers(bars)
+        bars = _normalize_candles(bars)
         self._conn.executemany(
-            "INSERT INTO candles(symbol,interval,timestamp,open,high,low,close,volume,fetched_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(symbol,interval,timestamp) DO UPDATE SET "
-            "open=excluded.open, high=excluded.high, low=excluded.low, "
+            "INSERT INTO candles(symbol,interval,timestamp,open,high,low,close,volume,fetched_at,instant) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(symbol,interval,instant) DO UPDATE SET "
+            "timestamp=excluded.timestamp, open=excluded.open, high=excluded.high, low=excluded.low, "
             "close=excluded.close, volume=excluded.volume, fetched_at=excluded.fetched_at",
             [
                 (
@@ -701,6 +804,7 @@ class _SqliteStore:
                     b["close"],
                     b["volume"],
                     now,
+                    _candle_key(b),
                 )
                 for b in bars
             ],
@@ -725,7 +829,7 @@ class _SqliteStore:
         processes must not publish a snapshot based on superseded disk data.
         No database lock is held while awaiting HTTP pages.
         """
-        _validate_candle_numbers(replacement)
+        replacement = _normalize_candles(replacement)
         with self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
             if self.load_candles(symbol, interval) != expected:
@@ -844,8 +948,7 @@ class CandleCache:
         replacement: list[dict[str, Any]],
     ) -> None:
         """Publish once; a conflict restarts the request instead of mixing generations."""
-        _validate_candle_numbers(replacement)
-        replacement = replacement[-self._max_bars :]
+        replacement = _normalize_candles(replacement)[-self._max_bars :]
         if self._store is not None:
             try:
                 if not self._store.replace_snapshot(
@@ -877,7 +980,7 @@ class CandleCache:
         self, key: tuple[str, str], bars: list[dict[str, Any]]
     ) -> None:
         """Apply the same memory bounds to fresh data and disk restoration."""
-        _validate_candle_numbers(bars)
+        bars = _normalize_candles(bars)
         if key not in self._candles:
             while len(self._candles) >= self._max_series:
                 self._candles.pop(next(iter(self._candles)))
@@ -887,10 +990,8 @@ class CandleCache:
         self, symbol: str, interval: str, bars: list[dict[str, Any]]
     ) -> None:
         key = (symbol, interval)
-        merged = {c["timestamp"]: c for c in self._candles.get(key, [])}
-        for c in bars:
-            merged[c["timestamp"]] = c
-        out = sorted(merged.values(), key=lambda c: c["timestamp"])
+        bars = _normalize_candles(bars)
+        out = _normalize_candles(self._candles.get(key, []) + bars)
         self._remember_series(key, out)
         if self._store is not None and bars:
             try:
@@ -949,16 +1050,16 @@ def _merge_for_lookback(
     봉보다 늦지 않은 페이지는 지연 응답으로 간주해 무시한다. 가격 기준 혼합을 막는
     일관성 검사는 호출자가 담당한다. 순수 함수(네트워크 없음).
     """
-    fresh_by_ts = {c["timestamp"]: c for c in fresh_page}
-    fresh = sorted(fresh_by_ts.values(), key=lambda c: c["timestamp"])
+    cached_closed = _normalize_candles(cached_closed)
+    fresh = _normalize_candles(fresh_page)
     if _snapshot_is_stale(cached_closed, fresh):
         fresh = []
     closed_fresh = fresh[:-1]
-    merged = {c["timestamp"]: c for c in cached_closed}
-    closed_to_add = [c for c in closed_fresh if merged.get(c["timestamp"]) != c]
+    merged = {_candle_key(c): c for c in cached_closed}
+    closed_to_add = [c for c in closed_fresh if merged.get(_candle_key(c)) != c]
     for c in fresh:
-        merged[c["timestamp"]] = c
-    available = sorted(merged.values(), key=lambda c: c["timestamp"])
+        merged[_candle_key(c)] = c
+    available = [merged[key] for key in sorted(merged)]
     result = available[-lookback:]
     need_before = (
         available[0]["timestamp"] if available and len(available) < lookback else None
@@ -971,8 +1072,8 @@ def _snapshot_is_stale(
 ) -> bool:
     """A page cannot make an already-confirmed bar live again."""
     return bool(cached_closed and fresh_page) and max(
-        c["timestamp"] for c in fresh_page
-    ) <= max(c["timestamp"] for c in cached_closed)
+        _candle_key(c) for c in fresh_page
+    ) <= max(_candle_key(c) for c in cached_closed)
 
 
 def _overlap_consistent(
@@ -986,11 +1087,11 @@ def _overlap_consistent(
     """
     if not cached_closed or not fresh_page:
         return None
-    latest = max(c["timestamp"] for c in fresh_page)
-    fresh_by_ts = {c["timestamp"]: c for c in fresh_page if c["timestamp"] != latest}
+    fresh = _normalize_candles(fresh_page)
+    fresh_by_ts = {_candle_key(c): c for c in fresh[:-1]}
     matched = False
     for c in cached_closed:
-        f = fresh_by_ts.get(c["timestamp"])
+        f = fresh_by_ts.get(_candle_key(c))
         if f is not None:
             matched = True
             if any(c[key] != f[key] for key in ("open", "high", "low", "close")):
@@ -1113,10 +1214,7 @@ async def _collect_candle_snapshot(
             parsed = parse_candles(res.get("candles", []))
         except ValueError as exc:
             raise ToolError(f"잘못된 캔들 데이터: {exc}") from exc
-        unique = {c["timestamp"]: c for c in parsed}
-        return sorted(unique.values(), key=lambda c: c["timestamp"]), res.get(
-            "nextBefore"
-        )
+        return parsed, res.get("nextBefore")
 
     fresh, cursor = await page(None)
     if not fresh or _snapshot_is_stale(baseline, fresh):
@@ -1126,8 +1224,8 @@ async def _collect_candle_snapshot(
     if cached and _overlap_consistent(cached, fresh) is not True:
         cached = []
     # Nothing in the shared cache changes until all needed HTTP requests succeed.
-    closed = {c["timestamp"]: c for c in cached}
-    closed.update({c["timestamp"]: c for c in fresh[:-1]})
+    closed = {_candle_key(c): c for c in cached}
+    closed.update({_candle_key(c): c for c in fresh[:-1]})
     result, _, need_before = _merge_for_lookback(list(closed.values()), fresh, lookback)
     visited: set[str] = set()
     while need_before is not None and cursor and len(visited) < _MAX_PAGES:
@@ -1137,10 +1235,10 @@ async def _collect_candle_snapshot(
         older, cursor = await page(cursor)
         # A malformed/overlapping older page cannot turn the live bar into a
         # persisted bar or overwrite values already supplied by the newest page.
-        older = [c for c in older if c["timestamp"] < fresh[0]["timestamp"]]
+        older = [c for c in older if _candle_key(c) < _candle_key(fresh[0])]
         if not older:
             break
-        closed.update({c["timestamp"]: c for c in older})
+        closed.update({_candle_key(c): c for c in older})
         result, _, need_before = _merge_for_lookback(
             list(closed.values()), fresh, lookback
         )
@@ -1148,7 +1246,7 @@ async def _collect_candle_snapshot(
         symbol,
         interval,
         baseline,
-        sorted(closed.values(), key=lambda c: c["timestamp"]),
+        [closed[key] for key in sorted(closed)],
     )
     return result
 

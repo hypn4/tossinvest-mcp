@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
@@ -43,7 +43,10 @@ def _series() -> list[dict[str, Any]]:
         close = 100 + 10 * math.sin(i / 3.0) + 0.5 * i
         out.append(
             {
-                "timestamp": f"2026-04-{(i % 28) + 1:02d}T00:00:00+09:00",
+                "timestamp": (
+                    datetime.fromisoformat("2026-04-01T00:00:00+09:00")
+                    + timedelta(days=i)
+                ).isoformat(),
                 "open": close,
                 "high": close + 2,
                 "low": close - 2,
@@ -127,7 +130,7 @@ def test_change_and_range_exact() -> None:
     # 단순 증가 시리즈로 등락률/기간 고저를 정확 검증
     candles = [
         {
-            "timestamp": f"2026-01-{i + 1:02d}",
+            "timestamp": f"2026-01-{i + 1:02d}T00:00:00+09:00",
             "open": 10.0 + i,
             "high": 12.0 + i,
             "low": 8.0 + i,
@@ -1363,11 +1366,11 @@ def test_sqlite_store_prunes_by_retention(tmp_path: Any, closing: Any) -> None:
     from tossinvest_mcp.analytics import _SqliteStore
 
     s = closing(_SqliteStore(str(tmp_path / "c.db"), retention_seconds=10.0))
-    s.upsert_candles("AAPL", "1m", [_cbar("t_old")], now=1000.0)
-    s.upsert_candles(
-        "AAPL", "1m", [_cbar("t_new")], now=1100.0
-    )  # fetched_at<1090 prune
-    assert [b["timestamp"] for b in s.load_candles("AAPL", "1m")] == ["t_new"]
+    old = "2026-06-02T09:31:00+09:00"
+    new = "2026-06-02T09:32:00+09:00"
+    s.upsert_candles("AAPL", "1m", [_cbar(old)], now=1000.0)
+    s.upsert_candles("AAPL", "1m", [_cbar(new)], now=1100.0)  # fetched_at<1090 prune
+    assert [b["timestamp"] for b in s.load_candles("AAPL", "1m")] == [new]
 
 
 def test_sqlite_store_close_releases_connection(tmp_path: Any) -> None:
@@ -1389,11 +1392,14 @@ def test_candle_cache_close_without_store_is_noop() -> None:
 def test_overlap_consistent_detects_readjustment() -> None:
     from tossinvest_mcp.analytics import _overlap_consistent
 
-    cached = [_cbar("t1", close=10.0), _cbar("t2", close=20.0)]
-    assert _overlap_consistent(cached, [_cbar("t2", close=20.0), _cbar("t3")]) is True
-    assert _overlap_consistent(cached, [_cbar("t2", close=999.0), _cbar("t3")]) is False
-    assert _overlap_consistent(cached, [_cbar("t9"), _cbar("t10")]) is None
-    assert _overlap_consistent([], [_cbar("t2")]) is None
+    def candle(minute: int, close: float = 10.0) -> dict[str, Any]:
+        return _cbar(f"2026-06-02T09:{minute:02d}:00+09:00", close=close)
+
+    cached = [candle(1, close=10.0), candle(2, close=20.0)]
+    assert _overlap_consistent(cached, [candle(2, close=20.0), candle(3)]) is True
+    assert _overlap_consistent(cached, [candle(2, close=999.0), candle(3)]) is False
+    assert _overlap_consistent(cached, [candle(9), candle(10)]) is None
+    assert _overlap_consistent([], [candle(2)]) is None
 
 
 async def test_fetch_candles_cached_invalidates_on_readjustment(
