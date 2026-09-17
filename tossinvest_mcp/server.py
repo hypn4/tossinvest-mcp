@@ -23,6 +23,7 @@ from mcp.types import ToolAnnotations
 from tossinvest_mcp.analytics import CandleCache, register_analytics
 from tossinvest_mcp.client import build_client
 from tossinvest_mcp.config import Settings
+from tossinvest_mcp.lifecycle import LifespanTransport
 from tossinvest_mcp.prompts import register_prompts
 
 if TYPE_CHECKING:
@@ -107,10 +108,16 @@ def build_server(
     spec = load_spec()
     if settings is None and client is None:
         settings = Settings()  # type: ignore[call-arg]  # .env/환경변수에서 로드
-    owns_client = client is None
+    managed: LifespanTransport | None = None
     if client is None:
         assert settings is not None
-        client = build_client(settings)
+        config = settings
+        managed = LifespanTransport(lambda: build_client(config))
+        client = httpx.AsyncClient(
+            base_url=config.base_url,
+            timeout=config.request_timeout,
+            transport=managed,
+        )
     http_client = client
     cache: CandleCache | None = None
 
@@ -118,6 +125,8 @@ def build_server(
     async def lifespan(_server: FastMCP) -> AsyncIterator[dict[str, Any]]:
         try:
             assert cache is not None
+            if managed is not None:
+                managed.open()
             cache.open()
             yield {}
         finally:
@@ -127,8 +136,8 @@ def build_server(
                 if cache is not None:
                     cache.close()
             finally:
-                if owns_client:
-                    await http_client.aclose()
+                if managed is not None:
+                    await managed.aclose()
 
     enable_trading = settings.enable_trading if settings else False
     validate_output = settings.validate_output if settings else True
@@ -142,7 +151,7 @@ def build_server(
         validate_output=validate_output,
         lifespan=lifespan,
     )
-    cache = CandleCache(db_path=settings.cache_db_path if settings else None)
+    cache = CandleCache(db_path=settings.cache_db_path if settings else None, lazy=True)
     try:
         register_prompts(mcp)
         register_analytics(mcp, http_client, cache=cache)

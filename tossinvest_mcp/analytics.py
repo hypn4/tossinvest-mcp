@@ -16,6 +16,7 @@ import logging
 import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
+from weakref import WeakValueDictionary
 from typing import Annotated, Any, Literal
 
 import httpx
@@ -635,6 +636,32 @@ class _SqliteStore:
         )
         self._conn.commit()
 
+    def replace_snapshot(
+        self,
+        symbol: str,
+        interval: str,
+        expected: list[dict[str, Any]],
+        replacement: list[dict[str, Any]],
+        now: float,
+    ) -> bool:
+        """Compare-and-swap a whole series in one SQLite transaction.
+
+        Compare the actual values, not an in-process counter: independent MCP
+        processes must not publish a snapshot based on superseded disk data.
+        No database lock is held while awaiting HTTP pages.
+        """
+        with self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            if self.load_candles(symbol, interval) != expected:
+                return False
+            if replacement == expected:
+                return True
+            self._conn.execute(
+                "DELETE FROM candles WHERE symbol=? AND interval=?", (symbol, interval)
+            )
+            self.upsert_candles(symbol, interval, replacement, now)
+        return True
+
     def delete_series(self, symbol: str, interval: str) -> None:
         self._conn.execute(
             "DELETE FROM candles WHERE symbol=? AND interval=?", (symbol, interval)
@@ -664,11 +691,16 @@ class _SqliteStore:
         self._conn.close()
 
 
+class _SnapshotConflict(Exception):
+    """A peer published different data while this request was collecting pages."""
+
+
 class CandleCache:
     """확정(닫힌) 캔들과 시장 캘린더의 캐시(서버 수명 1개).
 
-    닫힌 봉은 불변이라 누적 보관하고, 라이브 봉은 캐시하지 않는다(호출자가 매번 신선
-    fetch). 캘린더는 market 별 TTL. 단일 사용자 세션 기준이라 동시성 보호는 두지 않는다.
+    확정 봉은 정정 여부를 확인해 보관하고 라이브 봉은 저장하지 않는다. 동일 시리즈의
+    조회는 직렬화하고, 완성된 스냅샷만 게시한다. SQLite 공유 시에는 원본 값 비교로
+    다른 프로세스의 갱신을 감지한다. 캘린더는 market 별 TTL이다.
 
     기본은 인메모리 dict(휘발성, 현행). db_path 가 주어지면(opt-in) 닫힌 봉/캘린더를 SQLite
     파일에 write-through 하고 최초 접근 시 로드해 재시작 후에도 재사용한다. dict 가 인프로세스
@@ -683,7 +715,14 @@ class CandleCache:
         calendar_ttl: float = 1800.0,
         db_path: str | None = None,
         retention_seconds: float = _CANDLE_RETENTION,
+        *,
+        lazy: bool = False,
     ) -> None:
+        if max_bars < 1 or max_series < 1:
+            raise ValueError("Cache capacities must be positive")
+        self._series_locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = (
+            WeakValueDictionary()
+        )
         self._candles: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self._calendar: dict[str, tuple[Any, float]] = {}
         self._max_bars = max_bars
@@ -692,7 +731,8 @@ class CandleCache:
         self._db_path = db_path
         self._retention_seconds = retention_seconds
         self._store: _SqliteStore | None = None
-        self.open()
+        if not lazy:
+            self.open()
 
     def open(self) -> None:
         """Open persistence on startup, including a reused server's next lifespan."""
@@ -701,6 +741,48 @@ class CandleCache:
                 self._store = _SqliteStore(self._db_path, self._retention_seconds)
             except Exception as exc:  # 손상/권한 등 → 인메모리 폴백
                 logger.warning("캔들 캐시 SQLite 비활성(인메모리 폴백): %s", exc)
+
+    def series_lock(self, symbol: str, interval: str) -> asyncio.Lock:
+        key = (symbol, interval)
+        lock = self._series_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._series_locks[key] = lock
+        return lock
+
+    def snapshot(self, symbol: str, interval: str) -> list[dict[str, Any]]:
+        """Read a baseline before HTTP begins; refresh independent-process disk changes."""
+        if self._store is not None:
+            try:
+                return self._store.load_candles(symbol, interval)
+            except Exception as exc:
+                logger.warning("캔들 스냅샷 로드 실패(인메모리 전환): %s", exc)
+                self.close()
+        return list(self.get_candles(symbol, interval))
+
+    def publish(
+        self,
+        symbol: str,
+        interval: str,
+        expected: list[dict[str, Any]],
+        replacement: list[dict[str, Any]],
+    ) -> None:
+        """Publish once; a conflict restarts the request instead of mixing generations."""
+        replacement = replacement[-self._max_bars :]
+        if self._store is not None:
+            try:
+                if not self._store.replace_snapshot(
+                    symbol, interval, expected, replacement, time.time()
+                ):
+                    raise _SnapshotConflict
+            except _SnapshotConflict:
+                raise
+            except Exception as exc:
+                logger.warning("캔들 스냅샷 저장 실패(인메모리 전환): %s", exc)
+                self.close()
+        elif self.get_candles(symbol, interval) != expected:
+            raise _SnapshotConflict
+        self._remember_series((symbol, interval), replacement)
 
     def get_candles(self, symbol: str, interval: str) -> list[dict[str, Any]]:
         key = (symbol, interval)
@@ -909,12 +991,30 @@ async def _fetch_candles_cached(
     lookback: int,
     cache: CandleCache,
 ) -> list[dict[str, Any]]:
-    """닫힌 봉은 캐시에서, 라이브 봉은 최신 페이지로 항상 신선하게. 부족분만 역방향 fetch.
+    """Serialize one series, stage complete pages, then publish one checked snapshot."""
+    async with cache.series_lock(symbol, interval):
+        for _ in range(3):
+            try:
+                return await _collect_candle_snapshot(
+                    client, symbol, interval, lookback, cache
+                )
+            except _SnapshotConflict:
+                # A separate cache/process committed during HTTP. Never write the
+                # old pages into its new series; start again from a fresh baseline.
+                continue
+    raise ToolError(
+        "캔들 캐시가 다른 요청에서 계속 변경되어 조회를 완료하지 못했습니다. 다시 조회하세요."
+    )
 
-    역방향 페이지네이션은 무캐시 경로와 동일하게 API 의 nextBefore 커서를 사용한다.
-    정상 응답에서는 무캐시 경로와 동일한 닫힌 봉을 돌려준다. 단 API 가 결측 OHLCV(파싱 탈락) 봉을
-    섞어 줄 때만, 무캐시(원시 행 수 기준)와 캐시(파싱 유효 봉 수 기준)의 정지 조건이 달라질 수 있다.
-    """
+
+async def _collect_candle_snapshot(
+    client: httpx.AsyncClient,
+    symbol: str,
+    interval: str,
+    lookback: int,
+    cache: CandleCache,
+) -> list[dict[str, Any]]:
+    baseline = cache.snapshot(symbol, interval)
 
     async def page(before: str | None) -> tuple[list[dict[str, Any]], str | None]:
         params: dict[str, Any] = {
@@ -928,31 +1028,44 @@ async def _fetch_candles_cached(
         res = await _result(client, "/api/v1/candles", params)
         if not isinstance(res, dict):
             return [], None
-        return parse_candles(res.get("candles", [])), res.get("nextBefore")
+        parsed = parse_candles(res.get("candles", []))
+        unique = {c["timestamp"]: c for c in parsed}
+        return sorted(unique.values(), key=lambda c: c["timestamp"]), res.get(
+            "nextBefore"
+        )
 
-    fresh, cursor = await page(None)  # 최신 페이지: 항상 신선
-    cached = cache.get_candles(symbol, interval)
-    if _snapshot_is_stale(cached, fresh):
-        # 지연된 스냅샷의 가격/커서로 더 최신 캐시를 폐기하거나 재구성하지 않는다.
-        return _merge_for_lookback(cached, [], lookback)[0]
-    # fresh 가 비면(일시적 빈 응답) 검증/병합 대상이 없으므로 캐시를 폐기하지 않고 그대로 서빙한다.
-    if cached and fresh and _overlap_consistent(cached, fresh) is not True:
-        # 조정가격 재조정(가격 불연속) 또는 검증 불가(겹침 없음) → 캐시 폐기 후 fresh 기준 재구성
-        cache.invalidate(symbol, interval)
+    fresh, cursor = await page(None)
+    if not fresh or _snapshot_is_stale(baseline, fresh):
+        cache.publish(symbol, interval, baseline, baseline)
+        return baseline[-lookback:]
+    cached = baseline
+    if cached and _overlap_consistent(cached, fresh) is not True:
         cached = []
-    result, to_add, need_before = _merge_for_lookback(cached, fresh, lookback)
-    if to_add:
-        cache.extend_candles(symbol, interval, to_add)
-    guard = 0
-    while need_before is not None and cursor and guard < _MAX_PAGES:
-        guard += 1
-        older, cursor = await page(cursor)  # API nextBefore 커서로 과거 페이지
+    # Nothing in the shared cache changes until all needed HTTP requests succeed.
+    closed = {c["timestamp"]: c for c in cached}
+    closed.update({c["timestamp"]: c for c in fresh[:-1]})
+    result, _, need_before = _merge_for_lookback(list(closed.values()), fresh, lookback)
+    visited: set[str] = set()
+    while need_before is not None and cursor and len(visited) < _MAX_PAGES:
+        if cursor in visited:
+            break
+        visited.add(cursor)
+        older, cursor = await page(cursor)
+        # A malformed/overlapping older page cannot turn the live bar into a
+        # persisted bar or overwrite values already supplied by the newest page.
+        older = [c for c in older if c["timestamp"] < fresh[0]["timestamp"]]
         if not older:
             break
-        cache.extend_candles(symbol, interval, older)  # 과거 = 닫힘
+        closed.update({c["timestamp"]: c for c in older})
         result, _, need_before = _merge_for_lookback(
-            cache.get_candles(symbol, interval), fresh, lookback
+            list(closed.values()), fresh, lookback
         )
+    cache.publish(
+        symbol,
+        interval,
+        baseline,
+        sorted(closed.values(), key=lambda c: c["timestamp"]),
+    )
     return result
 
 
