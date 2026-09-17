@@ -232,7 +232,8 @@ def test_session_context_excludes_prior_session() -> None:
     ]
     cur = [
         {
-            "timestamp": f"2026-06-02T09:0{i}:00+09:00",
+            # API timestamp 는 09:00 시작 분봉의 종료 시각(09:01).
+            "timestamp": f"2026-06-02T09:0{i + 1}:00+09:00",
             "open": 10.0,
             "high": 12.0 + i,
             "low": 9.0 - i,
@@ -432,7 +433,7 @@ def test_session_context_calendar_anchor_excludes_pre_session() -> None:
     ]
     reg = [
         {
-            "timestamp": f"2026-06-02T22:3{i}:00+09:00",
+            "timestamp": f"2026-06-02T22:3{i + 1}:00+09:00",
             "open": 10.0,
             "high": 12.0 + i,
             "low": 9.0 - i,
@@ -574,7 +575,7 @@ def test_compute_vwap_calendar_anchor_uses_regular_only() -> None:
     ]
     reg = [
         {
-            "timestamp": f"2026-06-02T22:3{i}:00+09:00",
+            "timestamp": f"2026-06-02T22:3{i + 1}:00+09:00",
             "open": 10.0,
             "high": 11.0,
             "low": 9.0,

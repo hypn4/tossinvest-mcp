@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import httpx
+import pytest
 from fastmcp import Client, FastMCP
 from mcp.types import GetPromptResult, TextContent
 from pydantic import SecretStr
@@ -10,7 +11,7 @@ from pydantic import SecretStr
 from tossinvest_mcp.config import Settings
 from tossinvest_mcp.server import build_server, load_spec
 
-# 거래 비활성(기본) 시 노출되는 읽기 전용 툴: 스펙 생성 23개 + 계산형 분석 3개 = 26개
+# 거래 비활성(기본) 시 노출되는 읽기 전용 툴: 스펙 생성 29개 + 계산형 분석 3개 = 32개
 READ_ONLY_TOOLS = {
     # Market Data
     "getOrderbook",
@@ -20,7 +21,13 @@ READ_ONLY_TOOLS = {
     "getCandles",
     # Stock Info
     "getStocks",
+    "listStocks",
     "getStockWarnings",
+    "getStockInvestorTrading",
+    "getStockProgramTrades",
+    "getStockShortSelling",
+    "getStockCreditTrades",
+    "getStockSecuritiesLending",
     # Market Info
     "getExchangeRate",
     "getKrMarketCalendar",
@@ -67,9 +74,11 @@ def _mock_client() -> httpx.AsyncClient:
 
 def _trading_settings(*, enable_trading: bool) -> Settings:
     return Settings(
+        _env_file=None,  # pyright: ignore[reportCallIssue]  # BaseSettings 런타임 옵션
         client_id="test",
         client_secret=SecretStr("test"),
         enable_trading=enable_trading,
+        cache_db_path=None,
     )
 
 
@@ -86,7 +95,7 @@ async def test_default_is_read_only_tools() -> None:
         assert "issueOAuth2Token" not in names, "토큰 발급은 인증 계층 담당 -> 툴 제외"
         assert names.isdisjoint(TRADING_TOOLS), "기본은 읽기 전용 -> 주문 변경 툴 제외"
         assert names == READ_ONLY_TOOLS
-        assert len(names) == 26  # 스펙 생성 23 + 계산형 분석 3
+        assert len(names) == 32  # 스펙 생성 29 + 계산형 분석 3
     finally:
         await client.aclose()
 
@@ -98,17 +107,29 @@ async def test_enable_trading_exposes_all_tools() -> None:
         names = {t.name for t in await mcp.list_tools()}
         assert TRADING_TOOLS <= names, "거래 활성 시 주문 변경 툴 노출"
         assert names == ALL_TOOLS
-        assert len(names) == 32  # 읽기 전용 26 + 주문/조건주문 변경 6
+        assert len(names) == 38  # 읽기 전용 32 + 주문/조건주문 변경 6
     finally:
         await client.aclose()
 
 
-async def test_read_tool_annotated_read_only() -> None:
+@pytest.mark.parametrize(
+    "name",
+    [
+        "getPrices",
+        "listStocks",
+        "getStockInvestorTrading",
+        "getStockProgramTrades",
+        "getStockShortSelling",
+        "getStockCreditTrades",
+        "getStockSecuritiesLending",
+    ],
+)
+async def test_read_tool_annotated_read_only(name: str) -> None:
     client = _mock_client()
     try:
-        prices = await build_server(client=client).get_tool("getPrices")
-        assert prices is not None
-        ann = prices.annotations
+        tool = await build_server(client=client).get_tool(name)
+        assert tool is not None
+        ann = tool.annotations
         assert ann is not None
         assert ann.readOnlyHint is True
         assert ann.destructiveHint is False

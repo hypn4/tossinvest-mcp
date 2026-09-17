@@ -15,7 +15,7 @@ import json
 import logging
 import sqlite3
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
 import httpx
@@ -48,7 +48,8 @@ _READ_ONLY = ToolAnnotations(
 _SYMBOL = Annotated[
     str,
     Field(
-        description="종목 심볼. KRX: 6자리 숫자 (예: 005930), US: 영문 티커 (예: AAPL). "
+        description="종목 심볼. KRX: 6자리 종목코드 "
+        "(숫자 또는 영문·숫자 조합; 예: 005930, 0101N0), US: 영문 티커 (예: AAPL). "
         "영문 대/소문자, 숫자, '.', '-' 만 허용한다."
     ),
 ]
@@ -322,6 +323,11 @@ def _parse_ts(value: Any) -> datetime:
     return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
 
 
+def _minute_start(timestamp: Any) -> datetime:
+    """OpenAPI 분봉 timestamp 는 종료 시각: [timestamp - 1분, timestamp)."""
+    return _parse_ts(timestamp) - timedelta(minutes=1)
+
+
 def _session_bars(candles: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """최근 세션 봉만 반환. 야간 갭(통상 step 의 5배 또는 30분 초과)을 세션 경계로 본다.
 
@@ -348,8 +354,9 @@ def _select_session(
 ) -> tuple[list[dict[str, Any]], bool]:
     """(세션 봉, 세션 시작 관측 여부)를 반환한다.
 
-    session_start(ISO) 가 주어지면 [session_start, session_end) 구간 봉으로 앵커(US 세션 캘린더
-    기준; session_end=None 이면 상한 없음). 없으면 _session_bars 갭 휴리스틱(KR 등). complete=False 면
+    session_start(ISO) 가 주어지면 세션 [start, end) 의 분봉을 선택한다. API timestamp 는
+    봉 종료 시각이므로 start < timestamp <= end (end=None 이면 상한 없음).
+    없으면 _session_bars 갭 휴리스틱(KR 등). complete=False 면
     윈도가 세션 시작까지 못 닿아 고저가 불완전함을 뜻한다(조용한 잘림 방지 플래그).
     """
     if session_start is not None:
@@ -358,10 +365,10 @@ def _select_session(
         session = [
             c
             for c in candles
-            if _parse_ts(c["timestamp"]) >= start
-            and (end is None or _parse_ts(c["timestamp"]) < end)
+            if _parse_ts(c["timestamp"]) > start
+            and (end is None or _parse_ts(c["timestamp"]) <= end)
         ]
-        complete = bool(candles) and _parse_ts(candles[0]["timestamp"]) <= start
+        complete = bool(candles) and _minute_start(candles[0]["timestamp"]) <= start
         return session, complete
     session = _session_bars(candles)
     return session, len(session) < len(candles)
@@ -433,7 +440,7 @@ def compute_vwap(
         "last_price": _r(last_close),
         "deviation_pct": _r((last_close / vwap - 1) * 100, 2) if vwap else None,
         "bars_in_session": len(session),
-        "session_start": session[0]["timestamp"],
+        "session_start": _minute_start(session[0]["timestamp"]).isoformat(),
         "session_complete": complete,
     }
 
@@ -445,8 +452,9 @@ def session_context(
 ) -> dict[str, Any] | None:
     """현재 세션 봉만으로 장중 고저/세션 시작을 요약한다(1분봉 지표 대시보드 보강).
 
-    session_start 가 주어지면 그 이후(US 정규장 캘린더 앵커), 없으면 갭 휴리스틱(KR).
-    session_end(ISO) 가 주어지면 [session_start, session_end) 구간으로 앵커(상한 없으면 현행).
+    session_start 가 주어지면 US 세션 캘린더로 앵커, 없으면 갭 휴리스틱(KR).
+    종료 시각 기준 분봉은 session_start < timestamp <= session_end 로 선택한다.
+    반환 session_start 는 첫 봉의 실제 시작 시각이며, session_end 미지정 시 상한은 없다.
     롤링 윈도 기준 range.period_high/low 와 달리 여기 고저는 당일 세션 실제 고저라,
     윈도가 세션 일부만 덮어도 장중 극단값을 놓치지 않는다. session_complete=False 면
     윈도가 세션 시작까지 못 닿아 고저가 불완전하다는 뜻.
@@ -457,7 +465,7 @@ def session_context(
     if not session:
         return None
     return {
-        "session_start": session[0]["timestamp"],
+        "session_start": _minute_start(session[0]["timestamp"]).isoformat(),
         "bars_in_session": len(session),
         "session_high": _r(max(c["high"] for c in session)),
         "session_low": _r(min(c["low"] for c in session)),
@@ -938,11 +946,26 @@ async def _session_anchor(
 ) -> tuple[str | None, str | None, str | None, str | None]:
     """선택 세션 윈도를 시장 캘린더로 해석한다 → (start, end, name, active_name).
 
-    US 종목만 캘린더 앵커. KR(6자리 숫자)/결측/호출 실패 시 (None,None,None,None) → 호출자가 갭
-    휴리스틱으로 폴백한다. cache 주입 시 market 별 TTL 로 캘린더를 재사용한다.
+    US 종목만 캘린더 앵커. KR/결측/호출 실패 시 (None,None,None,None) → 호출자가 갭
+    휴리스틱으로 폴백한다. 숫자가 섞인 티커는 종목 정보로 시장을 확인한다(예: KR 0101N0).
+    cache 주입 시 market 별 TTL 로 캘린더를 재사용한다.
     """
-    if not candles or symbol.isdigit():  # KR 6자리 숫자는 갭 휴리스틱
+    if not candles or symbol.isdigit():  # 기존 숫자형 KR 코드는 조회 없이 폴백
         return None, None, None, None
+    if any(char.isdigit() for char in symbol):
+        # 영문이 포함됐다는 이유만으로 US 로 분류하면 국내 종목에 잘못된 세션이 적용된다.
+        # 모호한 심볼만 조회하므로 일반 US 티커에는 추가 요청이 없다.
+        try:
+            stocks = await _result(client, "/api/v1/stocks", {"symbols": symbol})
+        except Exception:
+            return None, None, None, None
+        if not isinstance(stocks, list) or not any(
+            isinstance(stock, dict)
+            and str(stock.get("symbol", "")).upper() == symbol.upper()
+            and stock.get("currency") == "USD"
+            for stock in stocks
+        ):
+            return None, None, None, None
     now = (
         time.time()
     )  # wall-clock(캘린더 TTL은 재시작 후에도 유효해야 하므로 monotonic 아님)
@@ -954,9 +977,12 @@ async def _session_anchor(
             return None, None, None, None
         if cache is not None:
             cache.set_calendar("US", cal, now)
-    chosen, active = _resolve_session(
-        _session_windows(cal), candles[-1]["timestamp"], requested
-    )
+    windows = _session_windows(cal)
+    latest_end = candles[-1]["timestamp"]
+    # 경계에 끝나는 봉은 직전 세션 소속이다. 새 세션에 봉이 없는데 auto 가 넘어가지 않도록 한다.
+    chosen, _ = _resolve_session(windows, _minute_start(latest_end), requested)
+    # 활성 세션은 여전히 최신 데이터 시각 기준(선택된 봉의 세션과 다를 수 있다).
+    _, active = _resolve_session(windows, latest_end, "auto")
     if chosen is None:
         return None, None, None, active
     return chosen["start"], chosen["end"], chosen["name"], active
