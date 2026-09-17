@@ -16,6 +16,8 @@ import logging
 import math
 import sqlite3
 import time
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from datetime import datetime, timedelta, timezone
 from weakref import WeakValueDictionary
 from typing import Annotated, Any, Literal
@@ -1142,28 +1144,62 @@ async def _fetch_candles(
 ) -> list[dict[str, Any]]:
     if cache is not None:
         return await _fetch_candles_cached(client, symbol, interval, lookback, cache)
-    rows: list[dict[str, Any]] = []
+    candles: dict[str, dict[str, Any]] = {}
+    async with aclosing(_candle_pages(client, symbol, interval)) as pages:
+        async for batch in pages:
+            candles.update({_candle_key(c): c for c in batch})
+            if len(candles) >= lookback:
+                break
+    return [candles[key] for key in sorted(candles)][-lookback:]
+
+
+async def _candle_pages(
+    client: httpx.AsyncClient, symbol: str, interval: str
+) -> AsyncGenerator[list[dict[str, Any]], None]:
+    """One validated, bounded cursor protocol for cached and uncached requests.
+
+    An empty/filtered page is not an end marker: only an absent/null cursor is.
+    Callers may stop once enough valid bars are collected. If more are needed,
+    cursor cycles and the page budget are errors, never partial-success signals.
+    """
     before: str | None = None
-    while len(rows) < lookback:
+    oldest: str | None = None
+    visited: set[str] = set()
+    for _ in range(_MAX_PAGES + 1):
         params: dict[str, Any] = {
             "symbol": symbol,
             "interval": interval,
             "count": 200,
             "adjusted": True,
         }
-        if before:
+        if before is not None:
             params["before"] = before
-        res = await _result(client, "/api/v1/candles", params)
-        batch = res.get("candles", []) if isinstance(res, dict) else []
-        rows.extend(batch)
-        before = res.get("nextBefore") if isinstance(res, dict) else None
-        if not before or not batch:
-            break
-    try:
-        parsed = parse_candles(rows)
-    except ValueError as exc:
-        raise ToolError(f"잘못된 캔들 데이터: {exc}") from exc
-    return parsed[-lookback:] if lookback else parsed
+        try:
+            res = await _result(client, "/api/v1/candles", params)
+            if not isinstance(res, dict) or not isinstance(res.get("candles"), list):
+                raise ValueError("Candle page must contain a candles array")
+            cursor = res.get("nextBefore")
+            if cursor is not None and (
+                not isinstance(cursor, str) or not cursor.strip()
+            ):
+                raise ValueError("Candle nextBefore must be a nonempty string or null")
+            parsed = parse_candles(res["candles"])
+        except ValueError as exc:
+            raise ToolError(f"잘못된 캔들 데이터: {exc}") from exc
+        # Backward pages may overlap but must not rewrite any earlier page,
+        # including a live bar or the overlap between two historical pages.
+        if oldest is not None:
+            parsed = [c for c in parsed if _candle_key(c) < oldest]
+        if parsed:
+            oldest = _candle_key(parsed[0])
+        yield parsed
+        if cursor is None:
+            return
+        if cursor in visited:
+            raise ToolError("캔들 페이지 커서가 반복되어 조회를 완료할 수 없습니다.")
+        visited.add(cursor)
+        before = cursor  # Preserve the vendor's cursor verbatim.
+    raise ToolError("캔들 페이지 조회 한도를 초과해 조회를 완료할 수 없습니다.")
 
 
 async def _fetch_candles_cached(
@@ -1197,51 +1233,41 @@ async def _collect_candle_snapshot(
     cache: CandleCache,
 ) -> list[dict[str, Any]]:
     baseline = cache.snapshot(symbol, interval)
-
-    async def page(before: str | None) -> tuple[list[dict[str, Any]], str | None]:
-        params: dict[str, Any] = {
-            "symbol": symbol,
-            "interval": interval,
-            "count": 200,
-            "adjusted": True,
-        }
-        if before:
-            params["before"] = before
-        res = await _result(client, "/api/v1/candles", params)
-        if not isinstance(res, dict):
-            return [], None
-        try:
-            parsed = parse_candles(res.get("candles", []))
-        except ValueError as exc:
-            raise ToolError(f"잘못된 캔들 데이터: {exc}") from exc
-        return parsed, res.get("nextBefore")
-
-    fresh, cursor = await page(None)
-    if not fresh or _snapshot_is_stale(baseline, fresh):
+    fresh: list[dict[str, Any]] = []
+    closed: dict[str, dict[str, Any]] = {}
+    result: list[dict[str, Any]] = []
+    async with aclosing(_candle_pages(client, symbol, interval)) as pages:
+        async for batch in pages:
+            if not batch:
+                continue
+            if not fresh:
+                fresh = batch
+                if _snapshot_is_stale(baseline, fresh):
+                    cache.publish(symbol, interval, baseline, baseline)
+                    return baseline[-lookback:]
+                cached = baseline
+                if cached and _overlap_consistent(cached, fresh) is not True:
+                    cached = []
+                closed = {_candle_key(c): c for c in cached}
+                closed.update({_candle_key(c): c for c in fresh[:-1]})
+            else:
+                # Overlap must not persist the live bar or replace fresh-page values.
+                closed.update(
+                    {
+                        _candle_key(c): c
+                        for c in batch
+                        if _candle_key(c) < _candle_key(fresh[0])
+                    }
+                )
+            result, _, need_before = _merge_for_lookback(
+                list(closed.values()), fresh, lookback
+            )
+            if need_before is None:
+                break
+    if not fresh:
         cache.publish(symbol, interval, baseline, baseline)
         return baseline[-lookback:]
-    cached = baseline
-    if cached and _overlap_consistent(cached, fresh) is not True:
-        cached = []
-    # Nothing in the shared cache changes until all needed HTTP requests succeed.
-    closed = {_candle_key(c): c for c in cached}
-    closed.update({_candle_key(c): c for c in fresh[:-1]})
-    result, _, need_before = _merge_for_lookback(list(closed.values()), fresh, lookback)
-    visited: set[str] = set()
-    while need_before is not None and cursor and len(visited) < _MAX_PAGES:
-        if cursor in visited:
-            break
-        visited.add(cursor)
-        older, cursor = await page(cursor)
-        # A malformed/overlapping older page cannot turn the live bar into a
-        # persisted bar or overwrite values already supplied by the newest page.
-        older = [c for c in older if _candle_key(c) < _candle_key(fresh[0])]
-        if not older:
-            break
-        closed.update({_candle_key(c): c for c in older})
-        result, _, need_before = _merge_for_lookback(
-            list(closed.values()), fresh, lookback
-        )
+    # Publish only after complete pagination or enough valid data, never on error.
     cache.publish(
         symbol,
         interval,
