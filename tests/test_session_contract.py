@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 
 from tests.factories import candle as make_candle
@@ -67,16 +67,16 @@ def test_session_completeness_uses_first_bar_start(
 async def test_alphanumeric_kr_symbol_does_not_use_us_calendar(symbol: str) -> None:
     paths: list[str] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         paths.append(request.url.path)
         assert request.url.path == "/api/v1/stocks"
         assert request.url.params["symbols"] == symbol
-        return httpx.Response(
+        return httpx2.Response(
             200, json={"result": [{"symbol": symbol, "currency": "KRW"}]}
         )
 
-    async with httpx.AsyncClient(
-        base_url=BASE, transport=httpx.MockTransport(handler)
+    async with httpx2.AsyncClient(
+        base_url=BASE, transport=httpx2.MockTransport(handler)
     ) as client:
         result = await _session_anchor(client, symbol, [_bar(START, 10.0)], "auto")
     assert result == (None, None, None, None)
@@ -86,14 +86,14 @@ async def test_alphanumeric_kr_symbol_does_not_use_us_calendar(symbol: str) -> N
 async def test_ambiguous_symbol_lookup_failure_falls_back_without_us_calendar() -> None:
     paths: list[str] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         paths.append(request.url.path)
-        return httpx.Response(
+        return httpx2.Response(
             503, json={"error": {"code": "unavailable", "message": "retry later"}}
         )
 
-    async with httpx.AsyncClient(
-        base_url=BASE, transport=httpx.MockTransport(handler)
+    async with httpx2.AsyncClient(
+        base_url=BASE, transport=httpx2.MockTransport(handler)
     ) as client:
         result = await _session_anchor(client, "0101N0", [_bar(START, 10.0)], "auto")
     assert result == (None, None, None, None)
@@ -104,14 +104,14 @@ async def test_ambiguous_symbol_lookup_failure_falls_back_without_us_calendar() 
 async def test_auto_session_at_boundary_uses_session_of_latest_bar(symbol: str) -> None:
     paths: list[str] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         paths.append(request.url.path)
         if request.url.path == "/api/v1/stocks":
-            return httpx.Response(
+            return httpx2.Response(
                 200, json={"result": [{"symbol": symbol, "currency": "USD"}]}
             )
         assert request.url.path == "/api/v1/market-calendar/US"
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "result": {
@@ -126,8 +126,8 @@ async def test_auto_session_at_boundary_uses_session_of_latest_bar(symbol: str) 
             },
         )
 
-    async with httpx.AsyncClient(
-        base_url=BASE, transport=httpx.MockTransport(handler)
+    async with httpx2.AsyncClient(
+        base_url=BASE, transport=httpx2.MockTransport(handler)
     ) as client:
         result = await _session_anchor(
             client,

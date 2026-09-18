@@ -13,7 +13,7 @@ def _configure_logging(level: str) -> None:
     """우리 로거(tossinvest_mcp)에만 stderr 핸들러를 붙인다.
 
     - stdio 트랜스포트는 stdout 이 JSON-RPC 채널이므로 로그는 반드시 stderr 로.
-    - root 가 아니라 패키지 로거에만 설정 -> httpx/httpcore 가 DEBUG 로 켜져
+    - root 가 아니라 패키지 로거에만 설정 -> httpx2/httpcore2 가 DEBUG 로 켜져
       `Authorization` 토큰을 와이어 로그로 흘리는 일을 막는다.
     - `basicConfig` 는 root 에 핸들러가 이미 있으면 무시되므로(no-op), 명시적으로 부착.
     """

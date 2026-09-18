@@ -19,7 +19,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 
 BASE = "https://openapi.tossinvest.com/openapi-docs"
 SPEC_DIR = Path(__file__).resolve().parent.parent / "tossinvest_mcp" / "spec"
@@ -34,6 +34,7 @@ def _validate(documents: dict[str, bytes]) -> dict[str, Any]:
     """기본 구조와 내부 참조 검증. 완전한 OpenAPI 의미 검증을 대체하지 않는다."""
     spec = json.loads(documents["openapi.json"])
     if not isinstance(spec, dict):
+        # ruff: ignore[TRY004] -- Invalid downloaded document content is a ValueError contract.
         raise ValueError("Expected an OpenAPI object")
     version = spec.get("openapi")
     if (
@@ -58,6 +59,7 @@ def _validate(documents: dict[str, bytes]) -> dict[str, Any]:
             if method not in _METHODS:
                 continue
             if not isinstance(operation, dict):
+                # ruff: ignore[TRY004] -- Invalid downloaded document content is a ValueError contract.
                 raise ValueError("Invalid OpenAPI operation")
             operation_id = operation.get("operationId")
             if (
@@ -73,6 +75,7 @@ def _validate(documents: dict[str, bytes]) -> dict[str, Any]:
     if not isinstance(components, dict) or not isinstance(
         components.get("schemas", {}), dict
     ):
+        # ruff: ignore[TRY004] -- Invalid downloaded document content is a ValueError contract.
         raise ValueError("Invalid OpenAPI components.schemas")
 
     def walk(node: Any) -> None:
@@ -149,6 +152,7 @@ def _install(documents: dict[str, bytes], destination: Path) -> None:
                         (destination / name).unlink(missing_ok=True)
                     else:
                         os.replace(backup, destination / name)
+                # ruff: ignore[BLE001] -- Rollback must retain recovery copies even when rollback is interrupted.
                 except BaseException as exc:
                     rollback_errors.append(f"{name}: {type(exc).__name__}: {exc}")
             if rollback_errors:
@@ -172,7 +176,7 @@ def main() -> int:
     )
     args = parser.parse_args()
     documents: dict[str, bytes] = {}
-    with httpx.Client(timeout=30.0) as client:
+    with httpx2.Client(timeout=30.0) as client:
         for name, url in SOURCES.items():
             response = client.get(url)
             response.raise_for_status()

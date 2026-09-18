@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from tossinvest_mcp.candles import Candle, CandleInput, _normalize_candles, _r
@@ -178,7 +178,7 @@ def _session_in_progress(start: str | None, end: str | None, now: float) -> bool
     """같은 이름의 전일 세션과 구별하여 해당 [start, end) 인스턴스를 판정한다."""
     if start is None or end is None:
         return None
-    reference = datetime.fromtimestamp(now, timezone.utc)
+    reference = datetime.fromtimestamp(now, UTC)
     return _parse_ts(start) <= reference < _parse_ts(end)
 
 

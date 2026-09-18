@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import httpx
+import httpx2
 from fastmcp import Client, FastMCP
 from mcp.types import GetPromptResult, TextContent
 from pydantic import SecretStr
@@ -67,8 +67,8 @@ TRADING_TOOLS = {
 ALL_TOOLS = READ_ONLY_TOOLS | TRADING_TOOLS
 
 
-def _mock_client() -> httpx.AsyncClient:
-    return httpx.AsyncClient(base_url="https://openapi.tossinvest.com")
+def _mock_client() -> httpx2.AsyncClient:
+    return httpx2.AsyncClient(base_url="https://openapi.tossinvest.com")
 
 
 def _trading_settings(*, enable_trading: bool) -> Settings:
@@ -117,9 +117,9 @@ async def test_all_read_tools_are_annotated_read_only() -> None:
             assert tool.name in READ_ONLY_TOOLS
             ann = tool.annotations
             assert ann is not None, tool.name
-            assert ann.readOnlyHint is True, tool.name
-            assert ann.destructiveHint is False, tool.name
-            assert ann.idempotentHint is True, tool.name
+            assert ann.read_only_hint is True, tool.name
+            assert ann.destructive_hint is False, tool.name
+            assert ann.idempotent_hint is True, tool.name
 
 
 async def test_order_tool_annotated_destructive() -> None:
@@ -130,9 +130,9 @@ async def test_order_tool_annotated_destructive() -> None:
         assert create is not None
         ann = create.annotations
         assert ann is not None
-        assert ann.destructiveHint is True
-        assert ann.readOnlyHint is False
-        assert ann.idempotentHint is False  # 이중주문 위험 -> 비멱등
+        assert ann.destructive_hint is True
+        assert ann.read_only_hint is False
+        assert ann.idempotent_hint is False  # 이중주문 위험 -> 비멱등
     finally:
         await client.aclose()
 
@@ -157,10 +157,10 @@ async def test_analytics_tool_params_documented() -> None:
 
 async def test_market_signals_resilient_to_partial_failure() -> None:
     # 호가만 실패시켜도 전체 신호가 죽지 않고, 성공 신호 + unavailable 표기를 반환해야 한다.
-    def handler(req: httpx.Request) -> httpx.Response:
+    def handler(req: httpx2.Request) -> httpx2.Response:
         path = req.url.path
         if path.endswith("/warnings"):
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json={
                     "result": [
@@ -173,23 +173,23 @@ async def test_market_signals_resilient_to_partial_failure() -> None:
                 },
             )
         if path == "/api/v1/orderbook":
-            return httpx.Response(
+            return httpx2.Response(
                 500,
                 json={
                     "error": {"code": "OB", "message": "호가 오류", "requestId": "r"}
                 },
             )
         if path == "/api/v1/candles":
-            return httpx.Response(
+            return httpx2.Response(
                 200, json={"result": {"candles": [], "nextBefore": None}}
             )
         if path == "/api/v1/price-limits":
-            return httpx.Response(200, json={"result": {}})
-        return httpx.Response(200, json={"result": []})  # stocks/prices/trades
+            return httpx2.Response(200, json={"result": {}})
+        return httpx2.Response(200, json={"result": []})  # stocks/prices/trades
 
-    client = httpx.AsyncClient(
+    client = httpx2.AsyncClient(
         base_url="https://openapi.tossinvest.com",
-        transport=httpx.MockTransport(handler),
+        transport=httpx2.MockTransport(handler),
     )
     try:
         async with Client(build_server(client=client)) as c:

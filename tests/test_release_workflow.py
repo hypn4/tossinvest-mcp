@@ -40,7 +40,11 @@ def test_quality_is_not_repeated_in_runtime_matrix_and_artifact_is_built_once() 
     for target in ("3.12", "3.13", "3.14", "Linux", "Darwin", "Windows"):
         assert target in quality
     distributions = ci["jobs"]["distributions"]
-    assert set(distributions["needs"]) == {"quality", "check"}
+    assert set(distributions["needs"]) == {"quality", "check", "latest"}
+    latest = "\n".join(step.get("run", "") for step in ci["jobs"]["latest"]["steps"])
+    assert "uv lock --upgrade" in latest
+    assert "uv sync --frozen" in latest and "uv run --frozen pytest" in latest
+    assert "--run-e2e" not in latest
     commands = [
         step.get("run", "") for job in ci["jobs"].values() for step in job["steps"]
     ]

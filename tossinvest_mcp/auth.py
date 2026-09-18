@@ -1,4 +1,4 @@
-"""OAuth2 Client Credentials Grant용 httpx 인증 흐름.
+"""OAuth2 Client Credentials Grant용 httpx2 인증 흐름.
 
 토스증권 Open API는 `POST /oauth2/token` 으로 access token 을 발급받아
 모든 요청에 `Authorization: Bearer {access_token}` 헤더로 전달한다.
@@ -16,7 +16,7 @@ import math
 import time
 from collections.abc import AsyncGenerator
 
-import httpx
+import httpx2
 
 from tossinvest_mcp.token_cache import SharedTokenCache
 
@@ -25,8 +25,8 @@ logger = logging.getLogger(__name__)
 _HTTP_UNAUTHORIZED = 401
 
 
-class ClientCredentialsAuth(httpx.Auth):
-    """토큰을 발급/캐시/갱신하여 Bearer 헤더를 주입하는 httpx.Auth.
+class ClientCredentialsAuth(httpx2.Auth):
+    """토큰을 발급/캐시/갱신하여 Bearer 헤더를 주입하는 httpx2.Auth.
 
     - 토큰 발급 요청은 이 Auth 가 **붙지 않은 별도** AsyncClient 로 보내므로
       `async_auth_flow` 재진입(재귀)이 발생하지 않는다.
@@ -45,7 +45,7 @@ class ClientCredentialsAuth(httpx.Auth):
         timeout: float = 30.0,
         leeway: float = 60.0,
         fallback_ttl: float = 300.0,
-        transport: httpx.AsyncBaseTransport | None = None,
+        transport: httpx2.AsyncBaseTransport | None = None,
         token_cache_path: str | None = None,
     ) -> None:
         self._token_url = token_url
@@ -80,7 +80,7 @@ class ClientCredentialsAuth(httpx.Auth):
         started = time.monotonic()
         started_epoch = time.time()
         # 별도 클라이언트(auth 미부착)로 발급 -> 재귀 방지
-        async with httpx.AsyncClient(
+        async with httpx2.AsyncClient(
             timeout=self._timeout, transport=self._transport
         ) as client:
             response = await client.post(
@@ -158,8 +158,8 @@ class ClientCredentialsAuth(httpx.Auth):
                 await self._fetch_token()
 
     async def async_auth_flow(
-        self, request: httpx.Request
-    ) -> AsyncGenerator[httpx.Request, httpx.Response]:
+        self, request: httpx2.Request
+    ) -> AsyncGenerator[httpx2.Request, httpx2.Response]:
         await self._ensure_token()
         used = self._access_token
         request.headers["Authorization"] = f"Bearer {used}"

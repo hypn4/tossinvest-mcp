@@ -5,12 +5,12 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import format_datetime
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 from fastmcp import Client
 
@@ -21,21 +21,27 @@ from tossinvest_mcp.retry import RetryTransport
 
 @pytest.mark.parametrize("value", ["120", "31.5", "0"])
 def test_server_retry_after_is_not_capped_by_local_backoff(value: str) -> None:
-    transport = RetryTransport(httpx.MockTransport(lambda request: httpx.Response(200)))
-    actual = transport._wait_for(httpx.Response(429, headers={"Retry-After": value}), 0)
+    transport = RetryTransport(
+        httpx2.MockTransport(lambda request: httpx2.Response(200))
+    )
+    actual = transport._wait_for(
+        httpx2.Response(429, headers={"Retry-After": value}), 0
+    )
     assert actual == float(value)
 
 
 def test_http_date_retry_after_uses_server_delay(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    now = datetime(2026, 9, 17, tzinfo=timezone.utc).timestamp()
+    now = datetime(2026, 9, 17, tzinfo=UTC).timestamp()
     monkeypatch.setattr(time, "time", lambda: now)
-    value = format_datetime(
-        datetime.fromtimestamp(now + 120, timezone.utc), usegmt=True
+    value = format_datetime(datetime.fromtimestamp(now + 120, UTC), usegmt=True)
+    transport = RetryTransport(
+        httpx2.MockTransport(lambda request: httpx2.Response(200))
     )
-    transport = RetryTransport(httpx.MockTransport(lambda request: httpx.Response(200)))
-    actual = transport._wait_for(httpx.Response(429, headers={"Retry-After": value}), 0)
+    actual = transport._wait_for(
+        httpx2.Response(429, headers={"Retry-After": value}), 0
+    )
     assert actual == 120
 
 
@@ -43,18 +49,18 @@ def test_http_date_retry_after_uses_server_delay(
 async def test_owned_server_can_restart_and_call_http_tools(
     monkeypatch: pytest.MonkeyPatch, termination: str
 ) -> None:
-    clients: list[httpx.AsyncClient] = []
+    clients: list[httpx2.AsyncClient] = []
     headers: list[str | None] = []
 
-    def build(config: Settings) -> httpx.AsyncClient:
-        def handle(request: httpx.Request) -> httpx.Response:
+    def build(config: Settings) -> httpx2.AsyncClient:
+        def handle(request: httpx2.Request) -> httpx2.Response:
             headers.append(request.headers.get("X-Tossinvest-Account"))
-            return httpx.Response(200, json={"result": []})
+            return httpx2.Response(200, json={"result": []})
 
-        client = httpx.AsyncClient(
+        client = httpx2.AsyncClient(
             base_url="https://api.test",
             headers={"X-Tossinvest-Account": str(7 + len(clients))},
-            transport=httpx.MockTransport(handle),
+            transport=httpx2.MockTransport(handle),
         )
         clients.append(client)
         return client
@@ -105,8 +111,8 @@ def test_failed_server_assembly_does_not_allocate_http_client(
 
     def build(config: Settings) -> Any:
         allocated.append(object())
-        return httpx.AsyncClient(
-            transport=httpx.MockTransport(lambda request: httpx.Response(200))
+        return httpx2.AsyncClient(
+            transport=httpx2.MockTransport(lambda request: httpx2.Response(200))
         )
 
     def fail(mcp: Any) -> None:
@@ -150,10 +156,10 @@ async def test_server_closes_sqlite_and_only_owned_http_client(
             stores.append(self)
 
     monkeypatch.setattr(candle_cache, "_SqliteStore", ObservedStore)
-    http = httpx.AsyncClient(
+    http = httpx2.AsyncClient(
         base_url="https://api.test",
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(200, json={"result": []})
+        transport=httpx2.MockTransport(
+            lambda request: httpx2.Response(200, json={"result": []})
         ),
     )
     monkeypatch.setattr(server, "build_client", lambda config: http)

@@ -9,7 +9,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 from fastmcp import Client, FastMCP
 
@@ -205,10 +205,10 @@ async def test_mcp_timestamp_error_preserves_cache_and_recovers(
     baseline = [bar("2026-09-16T13:30:00Z", 9.0)]
     with closing(candle_cache.CandleCache(db_path=str(tmp_path / "mcp.db"))) as cache:
         (await seed_cache(cache, "005930", "1m", baseline))
-        async with httpx.AsyncClient(
+        async with httpx2.AsyncClient(
             base_url="https://api.test",
-            transport=httpx.MockTransport(
-                lambda request: httpx.Response(
+            transport=httpx2.MockTransport(
+                lambda request: httpx2.Response(
                     200,
                     json={
                         "result": {
@@ -339,9 +339,9 @@ async def test_mixed_offsets_on_older_pages_use_utc_cursor_boundaries() -> None:
     ]
     previous = bar("2026-09-16T13:31:00Z", 10.0)
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         older = "before" in request.url.params
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "result": {
@@ -352,8 +352,8 @@ async def test_mixed_offsets_on_older_pages_use_utc_cursor_boundaries() -> None:
         )
 
     with closing(candle_cache.CandleCache()) as cache:
-        async with httpx.AsyncClient(
-            base_url="https://api.test", transport=httpx.MockTransport(handle)
+        async with httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(handle)
         ) as http:
             result = await a._fetch_candles(http, "AAPL", "1m", 3, cache)
         assert result == [previous, *newest]

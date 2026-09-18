@@ -49,14 +49,14 @@ def test_unmarked_tests_never_reach_real_http_transports(
 ) -> None:
     isolated_suite.makepyfile("""
 import asyncio
-import httpx
+import httpx2
 import pytest
 
 def test_sync_guard(monkeypatch):
     # The pool sentinel ensures even the pre-fix/red run cannot touch the network.
     def backend(*args, **kwargs):
         raise AssertionError("Network backend was reached")
-    with httpx.Client(trust_env=False) as client:
+    with httpx2.Client(trust_env=False) as client:
         monkeypatch.setattr(client._transport._pool, "handle_request", backend)
         with pytest.raises(RuntimeError, match="Live HTTP is disabled"):
             client.get("https://api.test/prices")
@@ -65,14 +65,14 @@ def test_async_guard(monkeypatch):
     async def backend(*args, **kwargs):
         raise AssertionError("Network backend was reached")
     async def run():
-        async with httpx.AsyncClient(trust_env=False) as client:
+        async with httpx2.AsyncClient(trust_env=False) as client:
             monkeypatch.setattr(client._transport._pool, "handle_async_request", backend)
             with pytest.raises(RuntimeError, match="Live HTTP is disabled"):
                 await client.get("https://api.test/prices")
     asyncio.run(run())
 
 def test_mock_still_works():
-    with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200))) as client:
+    with httpx2.Client(transport=httpx2.MockTransport(lambda request: httpx2.Response(200))) as client:
         assert client.get("https://api.test/prices").status_code == 200
 
 @pytest.mark.e2e
@@ -80,7 +80,7 @@ def test_marked_http_is_enabled_only_after_opt_in(monkeypatch):
     # Even the opt-in path uses a sentinel, not an actual socket or credential.
     def backend(*args, **kwargs):
         raise RuntimeError("opt-in sentinel reached")
-    with httpx.Client(trust_env=False) as client:
+    with httpx2.Client(trust_env=False) as client:
         monkeypatch.setattr(client._transport._pool, "handle_request", backend)
         with pytest.raises(RuntimeError, match="opt-in sentinel reached"):
             client.get("https://api.test/prices")

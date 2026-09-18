@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 
 from tests.factories import candle as make_candle
@@ -65,9 +65,9 @@ async def test_analyze_indicators_1m_session_fields(session_clock: None) -> None
 
     from tossinvest_mcp.server import build_server
 
-    def handler(req: httpx.Request) -> httpx.Response:
+    def handler(req: httpx2.Request) -> httpx2.Response:
         if "market-calendar" in req.url.path:
-            return httpx.Response(200, json={"result": _CAL4})
+            return httpx2.Response(200, json={"result": _CAL4})
         bars = [
             # 전일 정규장 [22:30,05:00) 안의 봉 5개 (06-02 23:0x)
             {
@@ -91,13 +91,13 @@ async def test_analyze_indicators_1m_session_fields(session_clock: None) -> None
             }
             for i in range(5)
         ]
-        return httpx.Response(
+        return httpx2.Response(
             200, json={"result": {"candles": bars, "nextBefore": None}}
         )
 
-    client = httpx.AsyncClient(
+    client = httpx2.AsyncClient(
         base_url="https://openapi.tossinvest.com",
-        transport=httpx.MockTransport(handler),
+        transport=httpx2.MockTransport(handler),
     )
     mcp = build_server(client=client)
     try:
@@ -122,9 +122,9 @@ async def test_intraday_vwap_session_param_anchors(session_clock: None) -> None:
 
     from tossinvest_mcp.server import build_server
 
-    def handler(req: httpx.Request) -> httpx.Response:
+    def handler(req: httpx2.Request) -> httpx2.Response:
         if "market-calendar" in req.url.path:
-            return httpx.Response(200, json={"result": _CAL4})
+            return httpx2.Response(200, json={"result": _CAL4})
         bars = [
             {
                 "timestamp": f"2026-06-03T10:{i:02d}:00+09:00",
@@ -136,13 +136,13 @@ async def test_intraday_vwap_session_param_anchors(session_clock: None) -> None:
             }
             for i in range(5)
         ]
-        return httpx.Response(
+        return httpx2.Response(
             200, json={"result": {"candles": bars, "nextBefore": None}}
         )
 
-    client = httpx.AsyncClient(
+    client = httpx2.AsyncClient(
         base_url="https://openapi.tossinvest.com",
-        transport=httpx.MockTransport(handler),
+        transport=httpx2.MockTransport(handler),
     )
     mcp = build_server(client=client)
     try:
@@ -163,7 +163,7 @@ async def test_intraday_vwap_kr_falls_back() -> None:
 
     from tossinvest_mcp.server import build_server
 
-    def handler(req: httpx.Request) -> httpx.Response:
+    def handler(req: httpx2.Request) -> httpx2.Response:
         if "market-calendar" in req.url.path:
             raise AssertionError("KR 은 캘린더 호출 안 함")
         bars = [
@@ -177,13 +177,13 @@ async def test_intraday_vwap_kr_falls_back() -> None:
             }
             for i in range(5)
         ]
-        return httpx.Response(
+        return httpx2.Response(
             200, json={"result": {"candles": bars, "nextBefore": None}}
         )
 
-    client = httpx.AsyncClient(
+    client = httpx2.AsyncClient(
         base_url="https://openapi.tossinvest.com",
-        transport=httpx.MockTransport(handler),
+        transport=httpx2.MockTransport(handler),
     )
     mcp = build_server(client=client)
     try:
@@ -206,9 +206,9 @@ async def test_analyze_indicators_1m_empty_selected_session_consistent_shape(
 
     from tossinvest_mcp.server import build_server
 
-    def handler(req: httpx.Request) -> httpx.Response:
+    def handler(req: httpx2.Request) -> httpx2.Response:
         if "market-calendar" in req.url.path:
-            return httpx.Response(200, json={"result": _CAL4})
+            return httpx2.Response(200, json={"result": _CAL4})
         # 데이마켓 봉만 → session="regular" 윈도엔 봉 0개
         bars = [
             {
@@ -221,13 +221,13 @@ async def test_analyze_indicators_1m_empty_selected_session_consistent_shape(
             }
             for i in range(5)
         ]
-        return httpx.Response(
+        return httpx2.Response(
             200, json={"result": {"candles": bars, "nextBefore": None}}
         )
 
-    client = httpx.AsyncClient(
+    client = httpx2.AsyncClient(
         base_url="https://openapi.tossinvest.com",
-        transport=httpx.MockTransport(handler),
+        transport=httpx2.MockTransport(handler),
     )
     mcp = build_server(client=client)
     try:
@@ -254,12 +254,12 @@ async def test_analyze_indicators_1m_empty_selected_session_consistent_shape(
 async def test_session_anchor_kr_returns_none() -> None:
     from tossinvest_mcp.analytics import _session_anchor
 
-    def handler(req: httpx.Request) -> httpx.Response:
+    def handler(req: httpx2.Request) -> httpx2.Response:
         raise AssertionError("KR 은 캘린더를 호출하지 않아야 한다")
 
-    client = httpx.AsyncClient(
+    client = httpx2.AsyncClient(
         base_url="https://openapi.tossinvest.com",
-        transport=httpx.MockTransport(handler),
+        transport=httpx2.MockTransport(handler),
     )
     try:
         out = await _session_anchor(
@@ -275,13 +275,13 @@ async def test_session_anchor_us_resolves_and_caches() -> None:
 
     cal_calls = {"n": 0}
 
-    def handler(req: httpx.Request) -> httpx.Response:
+    def handler(req: httpx2.Request) -> httpx2.Response:
         cal_calls["n"] += 1
-        return httpx.Response(200, json={"result": _CAL4})
+        return httpx2.Response(200, json={"result": _CAL4})
 
-    client = httpx.AsyncClient(
+    client = httpx2.AsyncClient(
         base_url="https://openapi.tossinvest.com",
-        transport=httpx.MockTransport(handler),
+        transport=httpx2.MockTransport(handler),
     )
     cache = CandleCache()
     candles = [_bar("2026-06-03T03:50:00+09:00")]  # 전일 정규장(22:30~05:00) 안
@@ -304,12 +304,12 @@ async def test_session_anchor_us_resolves_and_caches() -> None:
 async def test_session_anchor_calendar_failure_falls_back() -> None:
     from tossinvest_mcp.analytics import _session_anchor
 
-    def handler(req: httpx.Request) -> httpx.Response:
-        return httpx.Response(500, json={"error": {"code": "X", "message": "down"}})
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(500, json={"error": {"code": "X", "message": "down"}})
 
-    client = httpx.AsyncClient(
+    client = httpx2.AsyncClient(
         base_url="https://openapi.tossinvest.com",
-        transport=httpx.MockTransport(handler),
+        transport=httpx2.MockTransport(handler),
     )
     try:
         out = await _session_anchor(
@@ -327,9 +327,9 @@ async def test_intraday_vwap_empty_selected_session_consistent_shape(
 
     from tossinvest_mcp.server import build_server
 
-    def handler(req: httpx.Request) -> httpx.Response:
+    def handler(req: httpx2.Request) -> httpx2.Response:
         if "market-calendar" in req.url.path:
-            return httpx.Response(200, json={"result": _CAL4})
+            return httpx2.Response(200, json={"result": _CAL4})
         # 데이마켓 봉만 → session="regular" 윈도엔 봉 0개
         bars = [
             {
@@ -342,13 +342,13 @@ async def test_intraday_vwap_empty_selected_session_consistent_shape(
             }
             for i in range(5)
         ]
-        return httpx.Response(
+        return httpx2.Response(
             200, json={"result": {"candles": bars, "nextBefore": None}}
         )
 
-    client = httpx.AsyncClient(
+    client = httpx2.AsyncClient(
         base_url="https://openapi.tossinvest.com",
-        transport=httpx.MockTransport(handler),
+        transport=httpx2.MockTransport(handler),
     )
     mcp = build_server(client=client)
     try:

@@ -40,6 +40,43 @@ Claude 같은 AI 에이전트가 국내·미국 주식의 시세/보유 종목/�
 이 서버는 **REST API와 계산형 분석**을 지원합니다. 토스증권의 별도 AsyncAPI 기반
 WebSocket 실시간 구독·이벤트 스트리밍은 아직 구현하지 않았습니다.
 
+## 의존성과 FastMCP 4
+
+2026-09-18에 PyPI의 최신 안정 릴리스를 확인해 런타임·개발·빌드 의존성과 `uv.lock`의
+간접 의존성을 함께 갱신했습니다. 미검증된 다음 주버전이 자동 설치되지 않도록 직접 의존성에
+주버전 상한을 두되, 현재 지원 주버전의 새 안정 릴리스는 허용합니다. 정확한 재현에는
+`uv sync --frozen`을 사용합니다.
+
+잠금 파일의 외부 패키지 80개 중 79개는 조사 시점의 최신 안정 릴리스입니다.
+`pydantic-core`는 최신 개별 릴리스가 아니라 Pydantic 2.13.5가 정확히 요구하는
+`2.46.5`를 사용합니다. Pydantic과 분리해 강제로 올리지 않습니다.
+
+| 역할 | 기준 버전 |
+|---|---|
+| REST 자동 생성 | FastMCP 4.0.5, MCP SDK 2.2.0 |
+| HTTP·인증·재시도 | HTTPX2 2.13.0 |
+| 설정·검증 | Pydantic 2.13.5, pydantic-settings 2.15.0 |
+| 지표 계산 | talipp 2.7.0 |
+| 테스트 | pytest 9.1.1, pytest-asyncio 1.4.0, jsonschema 4.26.0, PyYAML 6.0.3 |
+| 정적 검사 | Ruff 0.16.8, Pyright 1.1.414 |
+| 빌드 | Hatchling 1.32.3, hatch-vcs 0.5.0 |
+| 의존성 해석·CI | uv 0.12.16 |
+
+`FastMCP.from_openapi()` 기반 자동 생성은 유지합니다. Python의 MCP 모델 필드는
+`read_only_hint` 등의 snake_case를 사용하지만, 프로토콜 JSON과 토스 API 필드명은 바꾸지 않습니다.
+외부 HTTP 클라이언트를 주입할 때는 기존 `httpx.AsyncClient` 대신 `httpx2.AsyncClient`를
+사용해야 합니다. 인증·재시도·수명주기·분석·스펙 갱신·테스트 모두 HTTPX2로 통일했으며
+구형 HTTPX 호환 별칭이나 중복 REST 모델은 두지 않습니다.
+
+HTTPX2의 기본 TLS 검증은 `truststore`를 통해 운영체제 인증서 저장소를 사용합니다.
+`SSL_CERT_FILE`·`SSL_CERT_DIR` 또는 명시적인 SSLContext 설정을 점검하고, 인증서 오류를
+`verify=False`로 우회하지 마세요. HTTP 로거 이름도 `httpx2`·`httpcore2`로 변경됩니다.
+
+SDK v2 클라이언트는 잘못된 structured content에 대해 `RuntimeError`를 발생시킬 수 있습니다.
+`raise_on_error=False`는 도구의 오류 결과를 반환하도록 하는 옵션이지 출력 스키마 검증을
+끄는 옵션이 아닙니다. 조건주문의 정상 `second: null`과 잘못된 객체·필수값 누락을
+신규 프로토콜(`2026-07-28`)과 `legacy`에서 각각 검사합니다.
+
 ## 빠른 시작
 
 1. [토스증권 OpenAPI 콘솔](https://developers.tossinvest.com/docs)에서 `client_id`/`client_secret` 발급
@@ -270,11 +307,16 @@ uv run pytest --run-e2e -m e2e
 설정 소스를 유지합니다. E2E는 주문을 실행하지 않지만 토큰 발급·계좌 조회는 수행하므로,
 실행 중인 서버와 같은 자격증명을 사용할 때는 토큰 공유 설정도 확인하세요.
 CI는 Ubuntu·macOS·Windows에서 Python 3.12·3.13·3.14의 9가지 조합으로 기본 테스트를 실행하며,
-`ResourceWarning`과 `PytestUnraisableExceptionWarning`을 실패로 처리합니다.
+pytest 설정은 지원 중단·자원 정리 경고를 포함한 모든 경고를 실패로 처리합니다.
+테스트 시작 전 `FASTMCP_MCP_CAMELCASE_COMPAT=false`를 설정해 구형 Python 필드명의
+호환 처리에 의존하지 않는지도 확인합니다. Ruff의 공급자 문서 자동 포맷은 제외해 원본을 보존합니다.
 
 CI는 재사용 가능한 워크플로입니다. Ruff·포맷 검사는 별도 작업에서 한 번 실행하고,
 타입 검사는 지원하는 Python 버전과 Linux·Darwin·Windows 분기를 각각 지정해 검증합니다.
-9개 런타임 조합과 정적 검증을 모두 통과한 뒤 배포물을 한 번만 빌드해 `dist` 아티팩트로 저장합니다.
+별도 `latest` 작업은 `uv lock --upgrade`로 지원 범위 내 최신 의존성을 다시 해석해 전체 테스트를
+실행합니다. 고정 잠금 파일만 통과하고 새 설치는 깨지는 상황을 방지하기 위한 검사입니다.
+9개 런타임 조합·정적 검증·최신 의존성 검사를 모두 통과한 뒤 배포물을 한 번만 빌드해
+`dist` 아티팩트로 저장합니다.
 `v*` 태그 배포는 그 태그의 동일 커밋에서 이 검증을 실행하고, 생성된 동일 아티팩트를
 PyPI 배포와 GitHub Release에서 재사용합니다. 과거 `main`의 성공 결과를 대신 사용하거나
 배포 직전에 별도 재빌드하지 않습니다. 검증 작업은 읽기 권한만 가지며,

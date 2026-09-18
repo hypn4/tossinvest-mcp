@@ -9,7 +9,7 @@ from dataclasses import FrozenInstanceError
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 from fastmcp import Client, FastMCP
 
@@ -93,8 +93,8 @@ async def test_legacy_invalid_sqlite_is_not_used_for_analysis(
         connection.execute("UPDATE candles SET close=?", (invalid,))
         connection.commit()
     fresh = bars([10.0, 11.0, 12.0])
-    transport = httpx.MockTransport(
-        lambda request: httpx.Response(
+    transport = httpx2.MockTransport(
+        lambda request: httpx2.Response(
             200,
             json={
                 "result": {"candles": [raw(c) for c in fresh], "nextBefore": None},
@@ -102,7 +102,7 @@ async def test_legacy_invalid_sqlite_is_not_used_for_analysis(
         )
     )
     with closing(candle_cache.CandleCache(db_path=path)) as cache:
-        async with httpx.AsyncClient(
+        async with httpx2.AsyncClient(
             base_url="https://api.test", transport=transport
         ) as http:
             result = await a._fetch_candles(http, "AAPL", "1m", 3, cache)
@@ -119,9 +119,9 @@ async def test_mcp_rejects_bad_page_preserves_cache_then_recovers(
     good_latest = dict(payload[-1])
     payload[-1]["closePrice"] = "NaN"
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path == "/api/v1/candles"
-        return httpx.Response(
+        return httpx2.Response(
             200, json={"result": {"candles": payload, "nextBefore": None}}
         )
 
@@ -135,8 +135,8 @@ async def test_mcp_rejects_bad_page_preserves_cache_then_recovers(
                 baseline,
             )
         )
-        async with httpx.AsyncClient(
-            base_url="https://api.test", transport=httpx.MockTransport(handle)
+        async with httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(handle)
         ) as http:
             mcp = FastMCP("numeric-regressions")
             a.register_analytics(mcp, http, cache=cache)
@@ -192,11 +192,11 @@ async def test_invalid_older_page_never_publishes_partial_snapshot(
     data = bars([10.0] * 5)
     calls = 0
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         nonlocal calls
         calls += 1
         if "before" not in request.url.params:
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json={
                     "result": {
@@ -205,7 +205,7 @@ async def test_invalid_older_page_never_publishes_partial_snapshot(
                     }
                 },
             )
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "result": {
@@ -218,8 +218,8 @@ async def test_invalid_older_page_never_publishes_partial_snapshot(
     with closing(candle_cache.CandleCache(db_path=str(tmp_path / "older.db"))) as cache:
         baseline = bars([20.0])
         (await seed_cache(cache, "AAPL", "1m", baseline))
-        async with httpx.AsyncClient(
-            base_url="https://api.test", transport=httpx.MockTransport(handle)
+        async with httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(handle)
         ) as http:
             with pytest.raises(a.ToolError, match="finite"):
                 await a._fetch_candles(http, "AAPL", "1m", 5, cache)
@@ -260,6 +260,7 @@ async def test_validated_candles_are_immutable_and_cache_snapshots_are_isolated(
         assert _normalize_candles(snapshot)[0] is snapshot[0]
         assert snapshot[0].instant == "2026-09-16T13:31:00.000000Z"
         with pytest.raises(FrozenInstanceError):
+            # ruff: ignore[B010] -- Exercise forbidden mutation at runtime without a static typing error.
             setattr(snapshot[0], "close", 999.0)
         assert dict(snapshot[0]) == candle("2026-09-16T13:31:00Z")
         with pytest.raises(KeyError):

@@ -6,9 +6,9 @@ failed MCP result in a successful-request integration test.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
-import httpx
+import httpx2
 import pytest
 from fastmcp import Client
 
@@ -16,13 +16,15 @@ from tests.factories import settings
 from tossinvest_mcp.server import build_server, load_spec
 
 
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
 async def test_owned_client_auth_account_defaults_overrides_and_restart(
     monkeypatch: pytest.MonkeyPatch,
+    mode: Literal["2026-07-28", "legacy"],
 ) -> None:
     requests: list[tuple[str, dict[str, str], dict[str, str]]] = []
     tokens: list[str] = []
-    transports: list[httpx.MockTransport] = []
-    closed: list[httpx.MockTransport] = []
+    transports: list[httpx2.MockTransport] = []
+    closed: list[httpx2.MockTransport] = []
     spec = load_spec()
     holding_response = spec["paths"]["/api/v1/holdings"]["get"]["responses"]["200"][
         "content"
@@ -31,25 +33,27 @@ async def test_owned_client_auth_account_defaults_overrides_and_restart(
         "content"
     ]["application/json"]["examples"]["krStock"]["value"]
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         if request.url.path == "/oauth2/token":
             assert b"client_id=test-id" in request.content
             assert b"client_secret=test-secret" in request.content
             token = f"test-token-{len(tokens) + 1}"
             tokens.append(token)
-            return httpx.Response(200, json={"access_token": token, "expires_in": 3600})
+            return httpx2.Response(
+                200, json={"access_token": token, "expires_in": 3600}
+            )
         requests.append(
             (request.url.path, dict(request.headers), dict(request.url.params))
         )
         assert request.headers["Authorization"] == f"Bearer {tokens[-1]}"
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json=holding_response
             if request.url.path == "/api/v1/holdings"
             else price_response,
         )
 
-    class ObservedTransport(httpx.MockTransport):
+    class ObservedTransport(httpx2.MockTransport):
         def __init__(self, **kwargs: Any) -> None:
             super().__init__(handle)
             transports.append(self)
@@ -58,11 +62,11 @@ async def test_owned_client_auth_account_defaults_overrides_and_restart(
             closed.append(self)
             await super().aclose()
 
-    monkeypatch.setattr(httpx, "AsyncHTTPTransport", ObservedTransport)
+    monkeypatch.setattr(httpx2, "AsyncHTTPTransport", ObservedTransport)
     mcp = build_server(settings(default_account_seq=42))
     assert not transports  # Assembly must not allocate a network client.
     for _ in range(2):
-        async with Client(mcp) as client:
+        async with Client(mcp, mode=mode) as client:
             assert not (
                 await client.call_tool("getPrices", {"symbols": "005930"})
             ).is_error

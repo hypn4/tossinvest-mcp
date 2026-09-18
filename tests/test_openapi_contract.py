@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-import httpx
+import httpx2
 import pytest
 from fastmcp import Client
 from jsonschema import Draft202012Validator
@@ -127,9 +127,10 @@ def test_nullable_normalization_ignores_example_data_and_is_idempotent(
     assert load_spec(path) == loaded
 
 
-async def test_mcp_conditional_list_and_detail_preserve_null_and_validate_objects() -> (
-    None
-):
+@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
+async def test_mcp_conditional_list_and_detail_preserve_null_and_validate_objects(
+    mode: Literal["2026-07-28", "legacy"],
+) -> None:
     # Synthetic orders only; the transport refuses every non-GET request.
     detail: dict[str, Any] = {
         "conditionalOrderId": "test-only-id",
@@ -143,9 +144,9 @@ async def test_mcp_conditional_list_and_detail_preserve_null_and_validate_object
         "second": None,
         "createdAt": "2026-09-16T09:00:00+09:00",
     }
-    captured: list[httpx.Request] = []
+    captured: list[httpx2.Request] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         assert request.method == "GET"
         assert request.url.path in (
             "/api/v1/conditional-orders",
@@ -157,45 +158,50 @@ async def test_mcp_conditional_list_and_detail_preserve_null_and_validate_object
             if request.url.path.endswith("conditional-orders")
             else detail
         )
-        return httpx.Response(200, json={"result": payload})
+        return httpx2.Response(200, json={"result": payload})
 
-    async with httpx.AsyncClient(
-        base_url=BASE, transport=httpx.MockTransport(handler)
-    ) as http:
-        async with Client(build_server(client=http)) as client:
-            calls = (
-                (
-                    "getConditionalOrders",
-                    {"status": "CLOSED", "X-Tossinvest-Account": "1"},
-                ),
-                (
-                    "getConditionalOrder",
-                    {"conditionalOrderId": "test-only-id", "X-Tossinvest-Account": "1"},
-                ),
-            )
-            for kind, second in (
-                ("SINGLE", None),
-                ("OCO", detail["first"]),
-                ("OTO", detail["first"]),
-            ):
-                detail.update(type=kind, second=second)
-                for name, args in calls:
-                    result = await client.call_tool(name, args)
-                    actual = result.data["result"]
-                    if name == "getConditionalOrders":
-                        actual = actual["conditionalOrders"][0]
-                    assert actual == detail
-            for invalid in ({}, "not-an-object"):
-                detail["second"] = invalid
-                for name, args in calls:
-                    assert (
-                        await client.call_tool(name, args, raise_on_error=False)
-                    ).is_error
-            detail["second"] = None
-            detail["first"] = None
-            assert (await client.call_tool(*calls[1], raise_on_error=False)).is_error
-            del detail["first"]
-            assert (await client.call_tool(*calls[1], raise_on_error=False)).is_error
+    async with (
+        httpx2.AsyncClient(
+            base_url=BASE, transport=httpx2.MockTransport(handler)
+        ) as http,
+        Client(build_server(client=http), mode=mode) as client,
+    ):
+        calls = (
+            (
+                "getConditionalOrders",
+                {"status": "CLOSED", "X-Tossinvest-Account": "1"},
+            ),
+            (
+                "getConditionalOrder",
+                {"conditionalOrderId": "test-only-id", "X-Tossinvest-Account": "1"},
+            ),
+        )
+        for kind, second in (
+            ("SINGLE", None),
+            ("OCO", detail["first"]),
+            ("OTO", detail["first"]),
+        ):
+            detail.update(type=kind, second=second)
+            for name, args in calls:
+                result = await client.call_tool(name, args)
+                actual = result.data["result"]
+                if name == "getConditionalOrders":
+                    actual = actual["conditionalOrders"][0]
+                assert actual == detail
+        for invalid in ({}, "not-an-object"):
+            detail["second"] = invalid
+            for name, args in calls:
+                # SDK v2 validates structured content before interpreting
+                # is_error; raise_on_error=False does not bypass validation.
+                with pytest.raises(RuntimeError, match="Invalid structured content"):
+                    await client.call_tool(name, args, raise_on_error=False)
+        detail["second"] = None
+        detail["first"] = None
+        with pytest.raises(RuntimeError, match="Invalid structured content"):
+            await client.call_tool(*calls[1], raise_on_error=False)
+        del detail["first"]
+        with pytest.raises(RuntimeError, match="Invalid structured content"):
+            await client.call_tool(*calls[1], raise_on_error=False)
     assert len(captured) == 12
 
 
@@ -225,7 +231,7 @@ def test_pinned_spec_version_and_operations() -> None:
 
 
 async def test_list_stocks_filters_and_response() -> None:
-    captured: list[httpx.Request] = []
+    captured: list[httpx2.Request] = []
     payload = {
         "result": [
             {
@@ -238,23 +244,25 @@ async def test_list_stocks_filters_and_response() -> None:
         ]
     }
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         captured.append(request)
-        return httpx.Response(200, json=payload)
+        return httpx2.Response(200, json=payload)
 
-    async with httpx.AsyncClient(
-        base_url=BASE, transport=httpx.MockTransport(handler)
-    ) as http:
-        async with Client(build_server(client=http)) as client:
-            result = await client.call_tool(
-                "listStocks",
-                {
-                    "market": "KOSPI",
-                    "status": "ACTIVE",
-                    "securityType": "STOCK",
-                    "commonShare": False,
-                },
-            )
+    async with (
+        httpx2.AsyncClient(
+            base_url=BASE, transport=httpx2.MockTransport(handler)
+        ) as http,
+        Client(build_server(client=http)) as client,
+    ):
+        result = await client.call_tool(
+            "listStocks",
+            {
+                "market": "KOSPI",
+                "status": "ACTIVE",
+                "securityType": "STOCK",
+                "commonShare": False,
+            },
+        )
     assert not result.is_error
     assert result.data == payload
     assert len(captured) == 1
@@ -279,30 +287,32 @@ async def test_stock_trend_pagination_and_nullable_examples(
     examples = spec["paths"][path]["get"]["responses"]["200"]["content"][
         "application/json"
     ]["examples"]
-    captured: list[httpx.Request] = []
+    captured: list[httpx2.Request] = []
     # Exercise every official example, including intraday nulls and empty pages.
     payloads = [example["value"] for example in examples.values()]
     responses = iter(payloads)
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         captured.append(request)
-        return httpx.Response(200, json=next(responses))
+        return httpx2.Response(200, json=next(responses))
 
-    async with httpx.AsyncClient(
-        base_url=BASE, transport=httpx.MockTransport(handler)
-    ) as http:
-        async with Client(build_server(client=http)) as client:
-            for payload in payloads:
-                result = await client.call_tool(
-                    name,
-                    {
-                        "symbol": "0101N0",
-                        "count": 2,
-                        "until": "2026-07-17",
-                    },
-                )
-                assert not result.is_error
-                assert result.data == payload
+    async with (
+        httpx2.AsyncClient(
+            base_url=BASE, transport=httpx2.MockTransport(handler)
+        ) as http,
+        Client(build_server(client=http)) as client,
+    ):
+        for payload in payloads:
+            result = await client.call_tool(
+                name,
+                {
+                    "symbol": "0101N0",
+                    "count": 2,
+                    "until": "2026-07-17",
+                },
+            )
+            assert not result.is_error
+            assert result.data == payload
     assert len(captured) == len(payloads)
     for request in captured:
         assert request.method == "GET"
@@ -320,13 +330,13 @@ async def test_opg_is_exposed_in_generated_order_input_schema() -> None:
         cache_db_path=None,
     )
 
-    def no_network(request: httpx.Request) -> httpx.Response:
+    def no_network(request: httpx2.Request) -> httpx2.Response:
         raise AssertionError(
             f"Schema inspection must not send requests: {request.method}"
         )
 
-    async with httpx.AsyncClient(
-        base_url=BASE, transport=httpx.MockTransport(no_network)
+    async with httpx2.AsyncClient(
+        base_url=BASE, transport=httpx2.MockTransport(no_network)
     ) as http:
         tool = await build_server(settings, client=http).get_tool("createOrder")
         assert tool is not None

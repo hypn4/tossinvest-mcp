@@ -8,7 +8,7 @@ rounding distinct instants together. Source strings remain on returned candles.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Any
 
@@ -29,12 +29,13 @@ def timestamp_datetime(value: Any) -> datetime:
 
 @lru_cache(maxsize=8192)
 def _parse(value: str) -> datetime:
-    if value[-1:] not in ("Z", "z"):
-        if int(value[-5:-3]) > 23 or int(value[-2:]) > 59:
-            raise ValueError("Candle timestamp has an invalid UTC offset")
+    if value[-1:] not in ("Z", "z") and (
+        int(value[-5:-3]) > 23 or int(value[-2:]) > 59
+    ):
+        raise ValueError("Candle timestamp has an invalid UTC offset")
     try:
-        parsed = datetime.fromisoformat(value.upper().replace("Z", "+00:00"))
-        parsed.astimezone(timezone.utc)  # reject UTC overflow at datetime limits
+        parsed = datetime.fromisoformat(value.upper())
+        parsed.astimezone(UTC)  # reject UTC overflow at datetime limits
     except (ValueError, OverflowError) as exc:
         raise ValueError("Candle timestamp is not a valid date-time") from exc
     return parsed
@@ -44,7 +45,7 @@ def utc_key(value: Any) -> str:
     """Canonical fixed-width UTC key: equivalent offsets/fractions compare equal."""
     return (
         timestamp_datetime(value)
-        .astimezone(timezone.utc)
+        .astimezone(UTC)
         .isoformat(timespec="microseconds")
         .replace("+00:00", "Z")
     )

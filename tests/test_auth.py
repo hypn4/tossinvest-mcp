@@ -1,8 +1,8 @@
-"""ClientCredentialsAuth 단위 테스트: httpx mock 으로 발급/캐시/갱신/재귀없음 검증."""
+"""ClientCredentialsAuth 단위 테스트: httpx2 mock 으로 발급/캐시/갱신/재귀없음 검증."""
 
 from __future__ import annotations
 
-import httpx
+import httpx2
 
 from tossinvest_mcp.auth import ClientCredentialsAuth
 
@@ -10,7 +10,7 @@ TOKEN_URL = "https://api.test/oauth2/token"
 
 
 def _token_handler(calls: list[int]):
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         # 토큰 요청은 항상 토큰 경로로만 가야 한다(재귀/오라우팅 없음)
         assert request.url.path == "/oauth2/token"
         assert request.headers["content-type"].startswith(
@@ -18,7 +18,7 @@ def _token_handler(calls: list[int]):
         )
         calls.append(1)
         n = len(calls)
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={"access_token": f"T{n}", "token_type": "Bearer", "expires_in": 3600},
         )
@@ -32,19 +32,19 @@ async def test_token_fetched_once_and_cached() -> None:
         token_url=TOKEN_URL,
         client_id="id",
         client_secret="sec",
-        transport=httpx.MockTransport(_token_handler(calls)),
+        transport=httpx2.MockTransport(_token_handler(calls)),
     )
 
     seen: list[str | None] = []
 
-    def resource_handler(request: httpx.Request) -> httpx.Response:
+    def resource_handler(request: httpx2.Request) -> httpx2.Response:
         seen.append(request.headers.get("Authorization"))
-        return httpx.Response(200, json={"ok": True})
+        return httpx2.Response(200, json={"ok": True})
 
-    async with httpx.AsyncClient(
+    async with httpx2.AsyncClient(
         base_url="https://api.test",
         auth=auth,
-        transport=httpx.MockTransport(resource_handler),
+        transport=httpx2.MockTransport(resource_handler),
     ) as client:
         await client.get("/api/v1/prices")
         await client.get("/api/v1/prices")
@@ -56,10 +56,10 @@ async def test_token_fetched_once_and_cached() -> None:
 async def test_token_refreshed_when_expired() -> None:
     calls: list[int] = []
 
-    def token_handler(request: httpx.Request) -> httpx.Response:
+    def token_handler(request: httpx2.Request) -> httpx2.Response:
         calls.append(1)
         n = len(calls)
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={"access_token": f"T{n}", "token_type": "Bearer", "expires_in": 100},
         )
@@ -70,19 +70,19 @@ async def test_token_refreshed_when_expired() -> None:
         client_id="id",
         client_secret="sec",
         leeway=200.0,
-        transport=httpx.MockTransport(token_handler),
+        transport=httpx2.MockTransport(token_handler),
     )
 
     seen: list[str | None] = []
 
-    def resource_handler(request: httpx.Request) -> httpx.Response:
+    def resource_handler(request: httpx2.Request) -> httpx2.Response:
         seen.append(request.headers.get("Authorization"))
-        return httpx.Response(200, json={"ok": True})
+        return httpx2.Response(200, json={"ok": True})
 
-    async with httpx.AsyncClient(
+    async with httpx2.AsyncClient(
         base_url="https://api.test",
         auth=auth,
-        transport=httpx.MockTransport(resource_handler),
+        transport=httpx2.MockTransport(resource_handler),
     ) as client:
         await client.get("/x")
         await client.get("/x")
@@ -95,10 +95,10 @@ async def test_missing_expires_in_uses_fallback_ttl_not_refetch() -> None:
     """expires_in 누락/0 이면 fallback TTL 을 써서 매 요청 재발급(AUTH rps 위험)을 막는다."""
     calls: list[int] = []
 
-    def token_handler(request: httpx.Request) -> httpx.Response:
+    def token_handler(request: httpx2.Request) -> httpx2.Response:
         calls.append(1)
         # expires_in 누락
-        return httpx.Response(200, json={"access_token": "T1", "token_type": "Bearer"})
+        return httpx2.Response(200, json={"access_token": "T1", "token_type": "Bearer"})
 
     auth = ClientCredentialsAuth(
         token_url=TOKEN_URL,
@@ -106,16 +106,16 @@ async def test_missing_expires_in_uses_fallback_ttl_not_refetch() -> None:
         client_secret="sec",
         leeway=0.0,
         fallback_ttl=300.0,
-        transport=httpx.MockTransport(token_handler),
+        transport=httpx2.MockTransport(token_handler),
     )
 
-    def resource_handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"ok": True})
+    def resource_handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"ok": True})
 
-    async with httpx.AsyncClient(
+    async with httpx2.AsyncClient(
         base_url="https://api.test",
         auth=auth,
-        transport=httpx.MockTransport(resource_handler),
+        transport=httpx2.MockTransport(resource_handler),
     ) as client:
         await client.get("/x")
         await client.get("/x")
@@ -124,10 +124,10 @@ async def test_missing_expires_in_uses_fallback_ttl_not_refetch() -> None:
 
 
 def _sequential_token_handler(calls: list[int]):
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         calls.append(1)
         n = len(calls)
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={"access_token": f"T{n}", "token_type": "Bearer", "expires_in": 3600},
         )
@@ -142,23 +142,23 @@ async def test_reauth_on_401_retries_once() -> None:
         token_url=TOKEN_URL,
         client_id="id",
         client_secret="sec",
-        transport=httpx.MockTransport(_sequential_token_handler(token_calls)),
+        transport=httpx2.MockTransport(_sequential_token_handler(token_calls)),
     )
 
     seen: list[str | None] = []
 
-    def resource_handler(request: httpx.Request) -> httpx.Response:
+    def resource_handler(request: httpx2.Request) -> httpx2.Response:
         header = request.headers.get("Authorization")
         seen.append(header)
         # 첫 토큰(T1)은 거부, 재발급된 토큰은 통과
         if header == "Bearer T1":
-            return httpx.Response(401)
-        return httpx.Response(200, json={"ok": True})
+            return httpx2.Response(401)
+        return httpx2.Response(200, json={"ok": True})
 
-    async with httpx.AsyncClient(
+    async with httpx2.AsyncClient(
         base_url="https://api.test",
         auth=auth,
-        transport=httpx.MockTransport(resource_handler),
+        transport=httpx2.MockTransport(resource_handler),
     ) as client:
         resp = await client.get("/api/v1/holdings")
 
@@ -174,19 +174,19 @@ async def test_persistent_401_does_not_loop() -> None:
         token_url=TOKEN_URL,
         client_id="id",
         client_secret="sec",
-        transport=httpx.MockTransport(_sequential_token_handler(token_calls)),
+        transport=httpx2.MockTransport(_sequential_token_handler(token_calls)),
     )
 
     attempts: list[int] = []
 
-    def resource_handler(request: httpx.Request) -> httpx.Response:
+    def resource_handler(request: httpx2.Request) -> httpx2.Response:
         attempts.append(1)
-        return httpx.Response(401)
+        return httpx2.Response(401)
 
-    async with httpx.AsyncClient(
+    async with httpx2.AsyncClient(
         base_url="https://api.test",
         auth=auth,
-        transport=httpx.MockTransport(resource_handler),
+        transport=httpx2.MockTransport(resource_handler),
     ) as client:
         resp = await client.get("/api/v1/holdings")
 
@@ -204,19 +204,19 @@ async def test_concurrent_401_single_flight() -> None:
         token_url=TOKEN_URL,
         client_id="id",
         client_secret="sec",
-        transport=httpx.MockTransport(_sequential_token_handler(token_calls)),
+        transport=httpx2.MockTransport(_sequential_token_handler(token_calls)),
     )
 
-    def resource_handler(request: httpx.Request) -> httpx.Response:
+    def resource_handler(request: httpx2.Request) -> httpx2.Response:
         # 최초 토큰(T1)만 거부 -> 재발급(T2) 후 통과
         if request.headers.get("Authorization") == "Bearer T1":
-            return httpx.Response(401)
-        return httpx.Response(200, json={"ok": True})
+            return httpx2.Response(401)
+        return httpx2.Response(200, json={"ok": True})
 
-    async with httpx.AsyncClient(
+    async with httpx2.AsyncClient(
         base_url="https://api.test",
         auth=auth,
-        transport=httpx.MockTransport(resource_handler),
+        transport=httpx2.MockTransport(resource_handler),
     ) as client:
         results = await asyncio.gather(*(client.get("/x") for _ in range(8)))
 

@@ -9,7 +9,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 
 from tossinvest_mcp.auth import ClientCredentialsAuth
@@ -22,12 +22,12 @@ class TokenServer:
         self.issued = 0
         self.reject = False
 
-    async def handle(self, request: httpx.Request) -> httpx.Response:
+    async def handle(self, request: httpx2.Request) -> httpx2.Response:
         await asyncio.sleep(0)
         if request.url.path == "/oauth2/token":
             self.issued += 1
             self.reject = False
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json={
                     "access_token": f"T{self.issued}",
@@ -38,7 +38,7 @@ class TokenServer:
             not self.reject
             and request.headers.get("Authorization") == f"Bearer T{self.issued}"
         )
-        return httpx.Response(200 if valid else 401, json={"ok": valid})
+        return httpx2.Response(200 if valid else 401, json={"ok": valid})
 
 
 def auth(path: Path, server: TokenServer, **kwargs: Any) -> ClientCredentialsAuth:
@@ -46,17 +46,17 @@ def auth(path: Path, server: TokenServer, **kwargs: Any) -> ClientCredentialsAut
         token_url="https://api.test/oauth2/token",
         client_id="test-id",
         client_secret="test-secret",
-        transport=httpx.MockTransport(server.handle),
+        transport=httpx2.MockTransport(server.handle),
         token_cache_path=str(path),
         **kwargs,
     )
 
 
-def client(path: Path, server: TokenServer) -> httpx.AsyncClient:
-    return httpx.AsyncClient(
+def client(path: Path, server: TokenServer) -> httpx2.AsyncClient:
+    return httpx2.AsyncClient(
         base_url="https://api.test",
         auth=auth(path, server),
-        transport=httpx.MockTransport(server.handle),
+        transport=httpx2.MockTransport(server.handle),
     )
 
 
@@ -88,7 +88,7 @@ async def test_build_client_wires_shared_cache(
 ) -> None:
     server = TokenServer()
     monkeypatch.setattr(
-        httpx, "AsyncHTTPTransport", lambda: httpx.MockTransport(server.handle)
+        httpx2, "AsyncHTTPTransport", lambda: httpx2.MockTransport(server.handle)
     )
     settings = Settings(
         _env_file=None,  # pyright: ignore[reportCallIssue] -- BaseSettings runtime keyword
@@ -109,8 +109,8 @@ async def test_build_client_wires_shared_cache(
 async def test_invalid_access_token_response_is_rejected(
     payload: dict[str, Any],
 ) -> None:
-    def handle(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
             200, json=payload if request.url.path == "/oauth2/token" else {"ok": True}
         )
 
@@ -118,10 +118,10 @@ async def test_invalid_access_token_response_is_rejected(
         token_url="https://api.test/oauth2/token",
         client_id="id",
         client_secret="secret",
-        transport=httpx.MockTransport(handle),
+        transport=httpx2.MockTransport(handle),
     )
-    async with httpx.AsyncClient(
-        auth=credentials, transport=httpx.MockTransport(handle)
+    async with httpx2.AsyncClient(
+        auth=credentials, transport=httpx2.MockTransport(handle)
     ) as http:
         with pytest.raises(ValueError, match="access_token"):
             await http.get("https://api.test/prices")
@@ -193,31 +193,31 @@ def _process_client(path: str, issued: Any, start: Any, output: Any) -> None:
     """Spawn-safe worker; shared counter simulates the vendor's one-live-token policy."""
 
     async def run() -> int:
-        async def handle(request: httpx.Request) -> httpx.Response:
+        async def handle(request: httpx2.Request) -> httpx2.Response:
             if request.url.path == "/oauth2/token":
                 with issued.get_lock():
                     issued.value += 1
                     token = issued.value
                 await asyncio.sleep(0.02)
-                return httpx.Response(
+                return httpx2.Response(
                     200, json={"access_token": f"T{token}", "expires_in": 3600}
                 )
             with issued.get_lock():
                 current = issued.value
             valid = request.headers.get("Authorization") == f"Bearer T{current}"
-            return httpx.Response(200 if valid else 401)
+            return httpx2.Response(200 if valid else 401)
 
         credentials = ClientCredentialsAuth(
             token_url="https://api.test/oauth2/token",
             client_id="process-id",
             client_secret="process-secret",
-            transport=httpx.MockTransport(handle),
+            transport=httpx2.MockTransport(handle),
             token_cache_path=path,
         )
-        async with httpx.AsyncClient(
+        async with httpx2.AsyncClient(
             base_url="https://api.test",
             auth=credentials,
-            transport=httpx.MockTransport(handle),
+            transport=httpx2.MockTransport(handle),
         ) as http:
             return (await http.get("/prices")).status_code
 
@@ -225,6 +225,7 @@ def _process_client(path: str, issued: Any, start: Any, output: Any) -> None:
         if not start.wait(timeout=10):
             raise TimeoutError("Parent did not start workers")
         output.put(asyncio.run(run()))
+    # ruff: ignore[BLE001] -- Child reports any unexpected exception type to the parent assertion.
     except Exception as exc:
         output.put(type(exc).__name__)
 

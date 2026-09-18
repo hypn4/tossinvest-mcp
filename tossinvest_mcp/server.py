@@ -14,7 +14,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import httpx
+import httpx2
 from fastmcp import FastMCP
 from fastmcp.server.providers.openapi import MCPType, RouteMap
 from fastmcp.tools import Tool
@@ -68,10 +68,10 @@ def _annotate_component(route: HTTPRoute, component: object) -> None:
         return
     read_only = route.method.upper() in _READ_METHODS
     component.annotations = ToolAnnotations(
-        readOnlyHint=read_only,
-        destructiveHint=not read_only,  # 주문 POST(생성/정정/취소)는 파괴적
-        idempotentHint=read_only,  # GET 멱등 / 주문 POST 비멱등(이중주문 위험)
-        openWorldHint=True,  # 외부 토스 API/시장 상태와 상호작용
+        read_only_hint=read_only,
+        destructive_hint=not read_only,  # 주문 POST(생성/정정/취소)는 파괴적
+        idempotent_hint=read_only,  # GET 멱등 / 주문 POST 비멱등(이중주문 위험)
+        open_world_hint=True,  # 외부 토스 API/시장 상태와 상호작용
     )
 
 
@@ -152,7 +152,7 @@ def load_spec(path: Path | None = None) -> dict[str, Any]:
     1. `required=False` 로 완화 -> 전역 기본값(클라이언트 헤더)이 있으면 생략 가능,
        필요 시 툴 인자로 호출별 override.
     2. schema 타입을 `integer` -> `string` 으로 보정. HTTP 헤더 값은 항상 문자열이며,
-       정수로 두면 FastMCP 가 httpx 에 int 를 넘겨 `Header value must be str` 로 실패한다.
+       정수로 두면 FastMCP 가 httpx2 에 int 를 넘겨 `Header value must be str` 로 실패한다.
 
     OpenAPI 3.1 문서의 component schema에 남은 nullable=true는 JSON Schema의
     anyOf(original, null)로 변환한다. 필수값·enum·비-null 객체 검증은 그대로 유지한다.
@@ -174,7 +174,7 @@ def load_spec(path: Path | None = None) -> dict[str, Any]:
 def build_server(
     settings: Settings | None = None,
     *,
-    client: httpx.AsyncClient | None = None,
+    client: httpx2.AsyncClient | None = None,
 ) -> FastMCP:
     """FastMCP 서버를 조립해 반환한다.
 
@@ -190,7 +190,7 @@ def build_server(
         assert settings is not None
         config = settings
         managed = LifespanTransport(lambda: build_client(config))
-        client = httpx.AsyncClient(
+        client = httpx2.AsyncClient(
             base_url=config.base_url,
             timeout=config.request_timeout,
             transport=managed,

@@ -10,7 +10,7 @@ from contextlib import ExitStack, closing
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 from fastmcp.exceptions import ToolError
 
@@ -24,7 +24,7 @@ def bar(minute: int, price: float) -> dict[str, Any]:
     return make_candle(f"2026-09-16T09:{minute:02d}:00-04:00", price, 1.0)
 
 
-def response(bars: list[dict[str, Any]], cursor: str | None = None) -> httpx.Response:
+def response(bars: list[dict[str, Any]], cursor: str | None = None) -> httpx2.Response:
     rows = [
         {
             "timestamp": b["timestamp"],
@@ -33,7 +33,9 @@ def response(bars: list[dict[str, Any]], cursor: str | None = None) -> httpx.Res
         }
         for b in bars
     ]
-    return httpx.Response(200, json={"result": {"candles": rows, "nextBefore": cursor}})
+    return httpx2.Response(
+        200, json={"result": {"candles": rows, "nextBefore": cursor}}
+    )
 
 
 @pytest.mark.parametrize("separate_caches", [False, True])
@@ -46,7 +48,7 @@ async def test_inflight_old_pages_cannot_overwrite_new_price_basis(
     release_old_page = asyncio.Event()
     latest_calls = 0
 
-    async def handler(request: httpx.Request) -> httpx.Response:
+    async def handler(request: httpx2.Request) -> httpx2.Response:
         nonlocal latest_calls
         if request.url.params.get("before"):
             old_page_waiting.set()
@@ -64,8 +66,8 @@ async def test_inflight_old_pages_cannot_overwrite_new_price_basis(
             if separate_caches
             else first_cache
         )
-        async with httpx.AsyncClient(
-            base_url="https://api.test", transport=httpx.MockTransport(handler)
+        async with httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(handler)
         ) as http:
             old = asyncio.create_task(
                 _fetch_candles(http, "AAPL", "1m", 3, first_cache)
@@ -104,10 +106,10 @@ async def test_failed_snapshot_does_not_publish_partial_rebuild(
     original = [bar(31, 100), bar(32, 100)]
     waiting = asyncio.Event()
 
-    async def handler(request: httpx.Request) -> httpx.Response:
+    async def handler(request: httpx2.Request) -> httpx2.Response:
         if request.url.params.get("before"):
             if failure == "http":
-                return httpx.Response(
+                return httpx2.Response(
                     503, json={"error": {"code": "unavailable", "message": "down"}}
                 )
             waiting.set()
@@ -116,8 +118,8 @@ async def test_failed_snapshot_does_not_publish_partial_rebuild(
 
     with closing(CandleCache(db_path=path)) as cache:
         (await seed_cache(cache, "AAPL", "1m", original))
-        async with httpx.AsyncClient(
-            base_url="https://api.test", transport=httpx.MockTransport(handler)
+        async with httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(handler)
         ) as http:
             pending = asyncio.create_task(_fetch_candles(http, "AAPL", "1m", 4, cache))
             if failure == "cancel":
@@ -141,15 +143,15 @@ async def test_slow_symbol_does_not_block_other_symbols() -> None:
     waiting = asyncio.Event()
     release = asyncio.Event()
 
-    async def handler(request: httpx.Request) -> httpx.Response:
+    async def handler(request: httpx2.Request) -> httpx2.Response:
         if request.url.params["symbol"] == "AAPL":
             waiting.set()
             await release.wait()
         return response([bar(31, 10), bar(32, 10)])
 
     with closing(CandleCache()) as cache:
-        async with httpx.AsyncClient(
-            base_url="https://api.test", transport=httpx.MockTransport(handler)
+        async with httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(handler)
         ) as http:
             first = asyncio.create_task(_fetch_candles(http, "AAPL", "1m", 2, cache))
             try:
@@ -176,6 +178,7 @@ def _stale_writer(path: str, ready: Any, proceed: Any, output: Any) -> None:
                     "AAPL", "1m", baseline, [bar(30, 100), *baseline], time.time()
                 )
             )
+    # ruff: ignore[BLE001] -- Child reports any unexpected exception type to the parent assertion.
     except Exception as exc:
         output.put(type(exc).__name__)
 

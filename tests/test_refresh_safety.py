@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 
 _SPEC = importlib.util.spec_from_file_location(
@@ -56,19 +56,19 @@ def responses(
     overview_status: int = 200,
 ) -> dict[str, bytes]:
     content = json.dumps(document()).encode() if spec is None else spec
-    original_client = httpx.Client
+    original_client = httpx2.Client
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         if request.url.path.endswith("openapi.json"):
-            return httpx.Response(200, content=content)
+            return httpx2.Response(200, content=content)
         assert request.url.path.endswith("overview.md")
-        return httpx.Response(overview_status, content=overview)
+        return httpx2.Response(overview_status, content=overview)
 
     monkeypatch.setattr(
-        r.httpx,
+        r.httpx2,
         "Client",
         lambda **kwargs: original_client(
-            transport=httpx.MockTransport(handler), **kwargs
+            transport=httpx2.MockTransport(handler), **kwargs
         ),
     )
     return {"openapi.json": content, "overview.md": overview}
@@ -84,7 +84,7 @@ def test_failed_second_download_keeps_original_bundle(
 ) -> None:
     old = contents(target)
     responses(monkeypatch, overview_status=503)
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(httpx2.HTTPStatusError):
         r.main()
     assert contents(target) == old
 

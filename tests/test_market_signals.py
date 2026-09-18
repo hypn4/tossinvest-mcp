@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 from fastmcp import Client
 
@@ -74,47 +74,45 @@ async def test_missing_quote_preserves_limit_evidence_and_recovers() -> None:
     payloads = _signal_payloads()
     quote_status = 200
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         key = request.url.path.removeprefix("/api/v1/")
-        return httpx.Response(
+        return httpx2.Response(
             quote_status if key == "prices" else 200, json={"result": payloads[key]}
         )
 
-    async with httpx.AsyncClient(
-        base_url="https://api.test", transport=httpx.MockTransport(handle)
-    ) as http:
-        async with Client(build_server(client=http)) as client:
-            for quote in (
-                [],
-                [{"symbol": "OTHER", "lastPrice": "10"}],
-                [{"symbol": "005930", "lastPrice": None}],
-                [{"symbol": "005930", "lastPrice": "NaN"}],
-                [{"symbol": "005930", "lastPrice": "0"}],
-            ):
-                payloads["prices"] = quote
-                data = (
-                    await client.call_tool("get_market_signals", {"symbol": "005930"})
-                ).data
-                assert data["unavailable"] == ["prices"]
-                assert data["limit"]["upper_limit_price"] == 13
-                assert data["limit"]["pct_to_upper"] is None
-                assert data["warnings"][0]["type"] == "INVESTMENT_RISK"
-                assert data["orderbook"]["bid_ask_ratio"] == 1.5
-                json.dumps(data, allow_nan=False)
-            quote_status = 503
+    async with (
+        httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(handle)
+        ) as http,
+        Client(build_server(client=http)) as client,
+    ):
+        for quote in (
+            [],
+            [{"symbol": "OTHER", "lastPrice": "10"}],
+            [{"symbol": "005930", "lastPrice": None}],
+            [{"symbol": "005930", "lastPrice": "NaN"}],
+            [{"symbol": "005930", "lastPrice": "0"}],
+        ):
+            payloads["prices"] = quote
             data = (
                 await client.call_tool("get_market_signals", {"symbol": "005930"})
             ).data
             assert data["unavailable"] == ["prices"]
             assert data["limit"]["upper_limit_price"] == 13
-            quote_status = 200
-            payloads["prices"] = [{"symbol": "005930", "lastPrice": "10"}]
-            data = (
-                await client.call_tool("get_market_signals", {"symbol": "005930"})
-            ).data
-            assert "unavailable" not in data
-            assert data["limit"]["pct_to_upper"] == 30
-            assert data["limit"]["near_upper"] is False
+            assert data["limit"]["pct_to_upper"] is None
+            assert data["warnings"][0]["type"] == "INVESTMENT_RISK"
+            assert data["orderbook"]["bid_ask_ratio"] == 1.5
+            json.dumps(data, allow_nan=False)
+        quote_status = 503
+        data = (await client.call_tool("get_market_signals", {"symbol": "005930"})).data
+        assert data["unavailable"] == ["prices"]
+        assert data["limit"]["upper_limit_price"] == 13
+        quote_status = 200
+        payloads["prices"] = [{"symbol": "005930", "lastPrice": "10"}]
+        data = (await client.call_tool("get_market_signals", {"symbol": "005930"})).data
+        assert "unavailable" not in data
+        assert data["limit"]["pct_to_upper"] == 30
+        assert data["limit"]["near_upper"] is False
 
 
 def test_microstructure_orderbook_and_flow() -> None:
@@ -207,33 +205,35 @@ async def test_malformed_component_preserves_other_signals_and_recovers(
     healthy = _signal_payloads()
     broken = True
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         key = request.url.path.removeprefix("/api/v1/")
         assert key in healthy
-        return httpx.Response(
+        return httpx2.Response(
             200, json={"result": bad if broken and key == endpoint else healthy[key]}
         )
 
-    async with httpx.AsyncClient(
-        base_url="https://api.test", transport=httpx.MockTransport(handler)
-    ) as http:
-        async with Client(build_server(client=http)) as client:
-            result = await client.call_tool("get_market_signals", {"symbol": "005930"})
-            assert not result.is_error
-            assert result.data["unavailable"] == [name]
-            if name == "prices":
-                # Losing the quote must not discard separately observed limits.
-                assert result.data["limit"]["upper_limit_price"] == 13
-                assert result.data["limit"]["pct_to_upper"] is None
-            else:
-                assert result.data[section] is None
-            if name != "warnings":
-                assert result.data["warnings"][0]["type"] == "INVESTMENT_RISK"
-            if name != "orderbook":
-                assert result.data["orderbook"]["bid_ask_ratio"] == 1.5
-            json.dumps(result.data, allow_nan=False)
-            broken = False
-            result = await client.call_tool("get_market_signals", {"symbol": "005930"})
-            assert not result.is_error
-            assert "unavailable" not in result.data
+    async with (
+        httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(handler)
+        ) as http,
+        Client(build_server(client=http)) as client,
+    ):
+        result = await client.call_tool("get_market_signals", {"symbol": "005930"})
+        assert not result.is_error
+        assert result.data["unavailable"] == [name]
+        if name == "prices":
+            # Losing the quote must not discard separately observed limits.
+            assert result.data["limit"]["upper_limit_price"] == 13
+            assert result.data["limit"]["pct_to_upper"] is None
+        else:
+            assert result.data[section] is None
+        if name != "warnings":
+            assert result.data["warnings"][0]["type"] == "INVESTMENT_RISK"
+        if name != "orderbook":
             assert result.data["orderbook"]["bid_ask_ratio"] == 1.5
+        json.dumps(result.data, allow_nan=False)
+        broken = False
+        result = await client.call_tool("get_market_signals", {"symbol": "005930"})
+        assert not result.is_error
+        assert "unavailable" not in result.data
+        assert result.data["orderbook"]["bid_ask_ratio"] == 1.5

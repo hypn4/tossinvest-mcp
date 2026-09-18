@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 
 from tests.factories import candle as make_candle
@@ -110,14 +110,14 @@ async def test_fetch_candles_reuses_history() -> None:
     ]
     calls = {"n": 0}
 
-    def handler(req: httpx.Request) -> httpx.Response:
+    def handler(req: httpx2.Request) -> httpx2.Response:
         calls["n"] += 1
         before = req.url.params.get("before")
         if before:  # 역방향: 과거 페이지 B, 더 이상 없음
-            return httpx.Response(
+            return httpx2.Response(
                 200, json={"result": {"candles": page_b, "nextBefore": None}}
             )
-        return httpx.Response(  # 최신 페이지 A + 과거 커서
+        return httpx2.Response(  # 최신 페이지 A + 과거 커서
             200,
             json={
                 "result": {
@@ -127,9 +127,9 @@ async def test_fetch_candles_reuses_history() -> None:
             },
         )
 
-    client = httpx.AsyncClient(
+    client = httpx2.AsyncClient(
         base_url="https://openapi.tossinvest.com",
-        transport=httpx.MockTransport(handler),
+        transport=httpx2.MockTransport(handler),
     )
     cache = CandleCache()
     try:
@@ -152,9 +152,9 @@ async def test_fetch_candles_refreshes_live_bar() -> None:
 
     state = {"close": "100"}
 
-    def handler(req: httpx.Request) -> httpx.Response:
+    def handler(req: httpx2.Request) -> httpx2.Response:
         if req.url.params.get("before"):
-            return httpx.Response(
+            return httpx2.Response(
                 200, json={"result": {"candles": [], "nextBefore": None}}
             )
         candles = [
@@ -175,13 +175,13 @@ async def test_fetch_candles_refreshes_live_bar() -> None:
                 "volume": "1",
             },  # 라이브 봉
         ]
-        return httpx.Response(
+        return httpx2.Response(
             200, json={"result": {"candles": candles, "nextBefore": None}}
         )
 
-    client = httpx.AsyncClient(
+    client = httpx2.AsyncClient(
         base_url="https://openapi.tossinvest.com",
-        transport=httpx.MockTransport(handler),
+        transport=httpx2.MockTransport(handler),
     )
     cache = CandleCache()
     try:
@@ -215,19 +215,19 @@ async def test_fetch_candles_grows_lookback_across_calls() -> None:
     page_b = [row(d) for d in range(5, 10)]  # 06-05..06-09 (과거)
     calls = {"n": 0}
 
-    def handler(req: httpx.Request) -> httpx.Response:
+    def handler(req: httpx2.Request) -> httpx2.Response:
         calls["n"] += 1
         if req.url.params.get("before"):
-            return httpx.Response(
+            return httpx2.Response(
                 200, json={"result": {"candles": page_b, "nextBefore": None}}
             )
-        return httpx.Response(
+        return httpx2.Response(
             200, json={"result": {"candles": page_a, "nextBefore": day(10)}}
         )
 
-    client = httpx.AsyncClient(
+    client = httpx2.AsyncClient(
         base_url="https://openapi.tossinvest.com",
-        transport=httpx.MockTransport(handler),
+        transport=httpx2.MockTransport(handler),
     )
     cache = CandleCache()
     try:
@@ -294,7 +294,7 @@ async def test_candle_cache_corrupt_db_falls_back_to_memory(tmp_path: Any) -> No
     db.write_text("not a sqlite database")
     c = CandleCache(db_path=str(db))  # 예외 없이 dict 폴백
     (await seed_cache(c, "AAPL", "1m", [_cbar("2026-06-02T22:30:00+09:00")]))
-    assert len((await c.snapshot("AAPL", "1m"))) == 1  # 인메모리로 정상 동작
+    assert len(await c.snapshot("AAPL", "1m")) == 1  # 인메모리로 정상 동작
 
 
 def test_sqlite_store_prunes_by_retention(tmp_path: Any, closing: Any) -> None:
@@ -368,9 +368,9 @@ async def test_fetch_candles_invalidates_on_readjustment(
             "volume": "100",
         }
 
-    def handler(req: httpx.Request) -> httpx.Response:
+    def handler(req: httpx2.Request) -> httpx2.Response:
         if req.url.params.get("before"):  # 역방향
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json={
                     "result": {
@@ -380,7 +380,7 @@ async def test_fetch_candles_invalidates_on_readjustment(
                 },
             )
         # 최신 페이지: 같은 ts 를 재조정값(close 5, 저장된 10과 불일치)으로 + 라이브봉
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "result": {
@@ -393,9 +393,9 @@ async def test_fetch_candles_invalidates_on_readjustment(
             },
         )
 
-    client = httpx.AsyncClient(
+    client = httpx2.AsyncClient(
         base_url="https://openapi.tossinvest.com",
-        transport=httpx.MockTransport(handler),
+        transport=httpx2.MockTransport(handler),
     )
     try:
         result = await _fetch_candles(client, "AAPL", "1m", 3, cache)
@@ -434,9 +434,9 @@ async def test_fetch_candles_invalidates_on_no_overlap_in_memory() -> None:
             "volume": "100",
         }
 
-    def handler(req: httpx.Request) -> httpx.Response:
+    def handler(req: httpx2.Request) -> httpx2.Response:
         if req.url.params.get("before"):
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json={
                     "result": {
@@ -445,7 +445,7 @@ async def test_fetch_candles_invalidates_on_no_overlap_in_memory() -> None:
                     }
                 },
             )
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "result": {
@@ -458,9 +458,9 @@ async def test_fetch_candles_invalidates_on_no_overlap_in_memory() -> None:
             },
         )
 
-    client = httpx.AsyncClient(
+    client = httpx2.AsyncClient(
         base_url="https://openapi.tossinvest.com",
-        transport=httpx.MockTransport(handler),
+        transport=httpx2.MockTransport(handler),
     )
     try:
         result = await _fetch_candles(client, "AAPL", "1m", 3, cache)
@@ -491,12 +491,14 @@ async def test_fetch_candles_empty_fresh_preserves_cache(
         )
     )
 
-    def handler(req: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"result": {"candles": [], "nextBefore": None}})
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200, json={"result": {"candles": [], "nextBefore": None}}
+        )
 
-    client = httpx.AsyncClient(
+    client = httpx2.AsyncClient(
         base_url="https://openapi.tossinvest.com",
-        transport=httpx.MockTransport(handler),
+        transport=httpx2.MockTransport(handler),
     )
     try:
         result = await _fetch_candles(client, "AAPL", "1m", 5, cache)
@@ -504,7 +506,7 @@ async def test_fetch_candles_empty_fresh_preserves_cache(
         await client.aclose()
     assert len(result) == 2  # 캐시 서빙(파괴 안 됨)
     assert (
-        len((await closing(CandleCache(db_path=db)).snapshot("AAPL", "1m"))) == 2
+        len(await closing(CandleCache(db_path=db)).snapshot("AAPL", "1m")) == 2
     )  # 디스크도 보존
 
 
@@ -531,12 +533,12 @@ async def test_corrections_survive_next_page_and_server_restart(
     ]
     requests = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         nonlocal requests
         assert "before" not in request.url.params
         rows = pages[requests]
         requests += 1
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "result": {"candles": [raw(row) for row in rows], "nextBefore": None}
@@ -546,8 +548,8 @@ async def test_corrections_survive_next_page_and_server_restart(
     with closing(CandleCache(db_path=path)) as cache:
         (await seed_cache(cache, "AAPL", "1m", [bar(30), bar(31), bar(32)]))
         result = []
-        async with httpx.AsyncClient(
-            base_url="https://api.test", transport=httpx.MockTransport(handler)
+        async with httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(handler)
         ) as client:
             for _ in range(2):
                 result = await _fetch_candles(client, "AAPL", "1m", 10, cache)
@@ -589,11 +591,11 @@ async def test_delayed_page_cannot_invalidate_newer_cache_or_page_its_old_cursor
     (await seed_cache(cache, "AAPL", "1m", cached))
     calls = 0
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         nonlocal calls
         calls += 1
         assert "before" not in request.url.params
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "result": {
@@ -603,8 +605,8 @@ async def test_delayed_page_cannot_invalidate_newer_cache_or_page_its_old_cursor
             },
         )
 
-    async with httpx.AsyncClient(
-        base_url="https://api.test", transport=httpx.MockTransport(handler)
+    async with httpx2.AsyncClient(
+        base_url="https://api.test", transport=httpx2.MockTransport(handler)
     ) as client:
         result = await _fetch_candles(client, "AAPL", "1m", 10, cache)
     assert result == cached
@@ -635,10 +637,10 @@ async def test_duplicate_live_timestamp_is_never_persisted() -> None:
     cache = CandleCache()
     from tossinvest_mcp.analytics import _fetch_candles
 
-    async with httpx.AsyncClient(
+    async with httpx2.AsyncClient(
         base_url="https://api.test",
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(
+        transport=httpx2.MockTransport(
+            lambda request: httpx2.Response(
                 200,
                 json={"result": {"candles": [raw(bar(32)), raw(latest), raw(latest)]}},
             )

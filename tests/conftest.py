@@ -5,8 +5,12 @@ from __future__ import annotations
 import os
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
+
+# Set before test modules import FastMCP: deprecated Python aliases must not hide
+# an incomplete SDK v2 migration. This is test-only and does not alter wire JSON.
+os.environ["FASTMCP_MCP_CAMELCASE_COMPAT"] = "false"
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -59,8 +63,10 @@ def block_unexpected_http(
 
     # Block the network transports, not Client.get/send: MockTransport and
     # in-process ASGI/MCP transports must remain available to offline tests.
-    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", blocked)
-    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", blocked_async)
+    monkeypatch.setattr(httpx2.HTTPTransport, "handle_request", blocked)
+    monkeypatch.setattr(
+        httpx2.AsyncHTTPTransport, "handle_async_request", blocked_async
+    )
 
 
 @pytest.fixture

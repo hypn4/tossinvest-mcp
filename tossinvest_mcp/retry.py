@@ -11,21 +11,21 @@ import asyncio
 import logging
 import math
 import time
-from datetime import timezone
+from datetime import UTC
 from email.utils import parsedate_to_datetime
 
-import httpx
+import httpx2
 
 logger = logging.getLogger(__name__)
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
-class RetryTransport(httpx.AsyncBaseTransport):
+class RetryTransport(httpx2.AsyncBaseTransport):
     """Own each response until its complete body is available or the attempt fails."""
 
     def __init__(
         self,
-        transport: httpx.AsyncBaseTransport,
+        transport: httpx2.AsyncBaseTransport,
         *,
         max_retries: int = 3,
         backoff_base: float = 0.5,
@@ -43,10 +43,10 @@ class RetryTransport(httpx.AsyncBaseTransport):
         self._backoff_base = backoff_base
         self._max_backoff = max_backoff
 
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
         is_safe = request.method in _SAFE_METHODS
         for attempt in range(self._max_retries + 1):
-            response: httpx.Response | None = None
+            response: httpx2.Response | None = None
             try:
                 response = await self._transport.handle_async_request(request)
                 retry_status = response.status_code == 429 or (
@@ -62,7 +62,7 @@ class RetryTransport(httpx.AsyncBaseTransport):
                     # truncated bodies obey exactly the same retry safety policy.
                     await response.aread()
                     return response
-            except httpx.TransportError as exc:
+            except httpx2.TransportError as exc:
                 if response is not None:
                     await response.aclose()
                 if not is_safe or attempt >= self._max_retries:
@@ -86,7 +86,7 @@ class RetryTransport(httpx.AsyncBaseTransport):
             await asyncio.sleep(wait)
         raise AssertionError("Retry loop exhausted without a response or exception")
 
-    def _wait_for(self, response: httpx.Response, attempt: int) -> float:
+    def _wait_for(self, response: httpx2.Response, attempt: int) -> float:
         retry_after = response.headers.get("Retry-After")
         if retry_after is not None:
             try:
@@ -95,7 +95,7 @@ class RetryTransport(httpx.AsyncBaseTransport):
                 try:
                     date = parsedate_to_datetime(retry_after)
                     if date.tzinfo is None:
-                        date = date.replace(tzinfo=timezone.utc)
+                        date = date.replace(tzinfo=UTC)
                     delay = max(0.0, date.timestamp() - time.time())
                 except (ValueError, TypeError, OverflowError):
                     return self._backoff(attempt)

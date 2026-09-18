@@ -13,11 +13,12 @@ jobs:
   quality:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v8.1.0
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.1.0
         with:
+          version: "0.12.16"
           python-version: "3.14"
-          enable-cache: true
+          enable-cache: auto
       - run: uv sync --frozen
       - name: Lint and formatting (once)
         run: |
@@ -40,27 +41,42 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.12", "3.13", "3.14"]
     steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v8.1.0
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.1.0
         with:
+          version: "0.12.16"
           python-version: ${{ matrix.python-version }}
-          enable-cache: true
+          enable-cache: auto
       - run: uv sync --frozen
       - name: Test (isolated; live HTTP disabled; resource leaks are errors)
         run: uv run --frozen pytest -W error::ResourceWarning -W error::pytest.PytestUnraisableExceptionWarning
 
-  distributions:
-    needs: [quality, check]
+  latest:
+    # Verify fresh user installs, not only the committed lockfile.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7.0.1
+      - uses: astral-sh/setup-uv@v10.1.0
+        with:
+          version: "0.12.16"
+          python-version: "3.14"
+      - run: uv lock --upgrade
+      - run: uv sync --frozen
+      - run: uv run --frozen pytest
+
+  distributions:
+    needs: [quality, check, latest]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0 # Build the exact validated tag/version with hatch-vcs.
-      - uses: astral-sh/setup-uv@v8.1.0
+      - uses: astral-sh/setup-uv@v10.1.0
         with:
+          version: "0.12.16"
           python-version: "3.14"
       - run: uv build
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7.0.1
         with:
           name: dist
           path: dist/

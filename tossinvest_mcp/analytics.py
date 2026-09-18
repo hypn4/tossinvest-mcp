@@ -6,10 +6,10 @@ import asyncio
 import time
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-import httpx
+import httpx2
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
@@ -40,7 +40,10 @@ from tossinvest_mcp.sessions import (
 )
 
 _READ_ONLY = ToolAnnotations(
-    readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True
+    read_only_hint=True,
+    destructive_hint=False,
+    idempotent_hint=True,
+    open_world_hint=True,
 )
 
 
@@ -97,7 +100,7 @@ def _validate_signal_payload(value: Any, name: str) -> None:
             raise ValueError("koreanMarketDetail must be an object or null")
 
 
-def _error_detail(resp: httpx.Response) -> str:
+def _error_detail(resp: httpx2.Response) -> str:
     """토스 에러 엔벨로프(ApiError{code,message,requestId})를 LLM 친화 메시지로.
 
     생성 툴(OpenAPITool)이 에러 바디를 노출하는 것과 일관되게, 분석 툴도 원인을 드러낸다.
@@ -105,7 +108,7 @@ def _error_detail(resp: httpx.Response) -> str:
     """
     try:
         err = resp.json().get("error")
-    except Exception:
+    except (ValueError, AttributeError):
         err = None
     if isinstance(err, dict):
         rid = (
@@ -121,7 +124,7 @@ def _error_detail(resp: httpx.Response) -> str:
 
 
 async def _result(
-    client: httpx.AsyncClient, path: str, params: dict[str, Any] | None = None
+    client: httpx2.AsyncClient, path: str, params: dict[str, Any] | None = None
 ) -> Any:
     resp = await client.get(path, params=params)
     if resp.is_error:
@@ -131,7 +134,7 @@ async def _result(
 
 
 async def _candle_pages(
-    client: httpx.AsyncClient, symbol: str, interval: str
+    client: httpx2.AsyncClient, symbol: str, interval: str
 ) -> AsyncGenerator[list[Candle], None]:
     """One validated, bounded cursor protocol for all candle requests.
 
@@ -154,6 +157,7 @@ async def _candle_pages(
         try:
             res = await _result(client, "/api/v1/candles", params)
             if not isinstance(res, dict) or not isinstance(res.get("candles"), list):
+                # ruff: ignore[TRY004] -- Malformed response data shares the collector ValueError boundary.
                 raise ValueError("Candle page must contain a candles array")
             cursor = res.get("nextBefore")
             if cursor is not None and (
@@ -180,7 +184,7 @@ async def _candle_pages(
 
 
 async def _fetch_candles(
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     symbol: str,
     interval: str,
     lookback: int,
@@ -203,7 +207,7 @@ async def _fetch_candles(
 
 
 async def _collect_candle_snapshot(
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     symbol: str,
     interval: str,
     lookback: int,
@@ -240,7 +244,7 @@ async def _collect_candle_snapshot(
 
 
 async def _session_anchor(
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     symbol: str,
     candles: CandleInput,
     requested: str,
@@ -276,6 +280,7 @@ async def _session_anchor(
         # 모호한 심볼만 조회하므로 일반 US 티커에는 추가 요청이 없다.
         try:
             stocks = await _result(client, "/api/v1/stocks", {"symbols": symbol})
+        # ruff: ignore[BLE001] -- Optional session resolution falls back only for auto; explicit requests fail.
         except Exception:
             return unavailable("종목의 시장을 조회하지 못했습니다")
         if not isinstance(stocks, list) or not any(
@@ -286,7 +291,7 @@ async def _session_anchor(
         ):
             return unavailable("US 종목으로 확인되지 않았습니다")
     now = time.time() if now is None else now
-    wall_clock = datetime.fromtimestamp(now, timezone.utc)
+    wall_clock = datetime.fromtimestamp(now, UTC)
     try:
         cal = await cache.get_calendar("US", now) if cache is not None else None
         try:
@@ -309,6 +314,7 @@ async def _session_anchor(
         _, active = _resolve_session(windows, wall_clock, "auto")
         if fetched and windows and cache is not None:
             await cache.set_calendar("US", cal, now)
+    # ruff: ignore[BLE001] -- Optional session resolution falls back only for auto; explicit requests fail.
     except Exception:
         return unavailable("유효한 시장 캘린더를 조회하지 못했습니다")
     if chosen is None:
@@ -317,7 +323,7 @@ async def _session_anchor(
 
 
 async def _intraday_context(
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     symbol: str,
     requested: str,
     cache: CandleCache,
@@ -332,7 +338,7 @@ async def _intraday_context(
 
 def register_analytics(
     mcp: FastMCP,
-    client: httpx.AsyncClient,
+    client: httpx2.AsyncClient,
     db_path: str | None = None,
     *,
     cache: CandleCache | None = None,

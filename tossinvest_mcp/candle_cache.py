@@ -40,6 +40,7 @@ CREATE TABLE {table}(
 def _calendar_record(payload: Any, fetched_at: Any) -> tuple[dict[str, Any], float]:
     """Validate cache metadata before TTL arithmetic or any persistent mutation."""
     if not isinstance(payload, dict):
+        # ruff: ignore[TRY004] -- Invalid cached content is rejected consistently as ValueError.
         raise ValueError("Calendar payload must be an object")
     timestamp = _f(fetched_at) if isinstance(fetched_at, (int, float)) else None
     if timestamp is None:
@@ -301,6 +302,7 @@ class CandleCache:
                         return await self._retry(lambda: operation(store), deadline)
                     except TimeoutError:
                         raise
+                    # ruff: ignore[BLE001] -- An optional persistence failure disables that store and preserves memory.
                     except Exception as exc:
                         # Only the operation holding the lock may disable the store.
                         logger.warning(

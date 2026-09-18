@@ -1,7 +1,7 @@
 """로깅 구성 검증: stdio 프로토콜 보호.
 
 stdout 은 JSON-RPC 채널이므로 로그가 stdout 으로 새면 프로토콜이 깨진다.
-또한 우리 로거만 건드려 httpx/httpcore 가 DEBUG 로 토큰을 흘리지 않게 한다.
+또한 우리 로거만 건드려 httpx2/httpcore2 가 DEBUG 로 토큰을 흘리지 않게 한다.
 """
 
 from __future__ import annotations
@@ -26,4 +26,4 @@ def test_does_not_enable_root_debug() -> None:
     _configure_logging("DEBUG")
     pkg = logging.getLogger("tossinvest_mcp")
     assert pkg.level == logging.DEBUG
-    assert pkg.propagate is False  # root(stdout 가능)/httpx 로 새지 않음
+    assert pkg.propagate is False  # root(stdout 가능)/httpx2 로 새지 않음

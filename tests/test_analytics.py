@@ -7,7 +7,7 @@ from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
@@ -37,28 +37,30 @@ def test_analysis_symbol_contract_matches_pinned_single_symbol_rule() -> None:
     "name", ["analyze_indicators", "intraday_vwap", "get_market_signals"]
 )
 async def test_analysis_rejects_invalid_symbols_before_http(name: str) -> None:
-    calls: list[httpx.Request] = []
+    calls: list[httpx2.Request] = []
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         calls.append(request)
-        return httpx.Response(400, json={"error": {"message": "should not be reached"}})
+        return httpx2.Response(
+            400, json={"error": {"message": "should not be reached"}}
+        )
 
-    async with httpx.AsyncClient(
-        base_url="https://api.test", transport=httpx.MockTransport(handle)
-    ) as http:
-        async with Client(build_server(client=http)) as client:
-            for symbol in ("AAPL,MSFT", "", "AAPL/foo", "AAPL\n"):
-                result = await client.call_tool(
-                    name, {"symbol": symbol}, raise_on_error=False
-                )
-                assert result.is_error
-                assert calls == [], (
-                    "Invalid symbols must be rejected before any request"
-                )
+    async with (
+        httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(handle)
+        ) as http,
+        Client(build_server(client=http)) as client,
+    ):
+        for symbol in ("AAPL,MSFT", "", "AAPL/foo", "AAPL\n"):
+            result = await client.call_tool(
+                name, {"symbol": symbol}, raise_on_error=False
+            )
+            assert result.is_error
+            assert calls == [], "Invalid symbols must be rejected before any request"
 
 
 async def test_multi_symbol_generated_rest_tool_remains_unchanged() -> None:
-    calls: list[httpx.Request] = []
+    calls: list[httpx2.Request] = []
     payload = {
         "result": [
             {"symbol": "AAPL", "lastPrice": "10", "currency": "USD"},
@@ -66,22 +68,24 @@ async def test_multi_symbol_generated_rest_tool_remains_unchanged() -> None:
         ]
     }
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         calls.append(request)
-        return httpx.Response(200, json=payload)
+        return httpx2.Response(200, json=payload)
 
-    async with httpx.AsyncClient(
-        base_url="https://api.test", transport=httpx.MockTransport(handle)
-    ) as http:
-        async with Client(build_server(client=http)) as client:
-            result = await client.call_tool("getPrices", {"symbols": "AAPL,MSFT"})
+    async with (
+        httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(handle)
+        ) as http,
+        Client(build_server(client=http)) as client,
+    ):
+        result = await client.call_tool("getPrices", {"symbols": "AAPL,MSFT"})
     assert not result.is_error and result.data == payload
     assert len(calls) == 1
     assert calls[0].url.params["symbols"] == "AAPL,MSFT"
 
 
 def test_error_detail_parses_envelope() -> None:
-    resp = httpx.Response(
+    resp = httpx2.Response(
         404,
         json={
             "error": {
@@ -98,7 +102,7 @@ def test_error_detail_parses_envelope() -> None:
 
 
 def test_error_detail_falls_back_to_reference_id_header() -> None:
-    resp = httpx.Response(
+    resp = httpx2.Response(
         400,
         json={"error": {"code": "invalid-request", "message": "잘못된 요청"}},
         headers={"referenceId": "ref-9"},
@@ -107,20 +111,20 @@ def test_error_detail_falls_back_to_reference_id_header() -> None:
 
 
 def test_error_detail_fallback_plain_body() -> None:
-    detail = _error_detail(httpx.Response(500, text="oops"))
+    detail = _error_detail(httpx2.Response(500, text="oops"))
     assert "500" in detail and "oops" in detail
 
 
 async def test_result_raises_toolerror_with_message() -> None:
-    def handler(_req: httpx.Request) -> httpx.Response:
-        return httpx.Response(
+    def handler(_req: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
             400,
             json={"error": {"code": "BAD", "message": "잘못된 요청", "requestId": "x"}},
         )
 
-    client = httpx.AsyncClient(
+    client = httpx2.AsyncClient(
         base_url="https://openapi.tossinvest.com",
-        transport=httpx.MockTransport(handler),
+        transport=httpx2.MockTransport(handler),
     )
     try:
         with pytest.raises(ToolError) as ei:
@@ -141,10 +145,10 @@ async def test_zero_price_survives_mcp_and_sqlite_round_trip(tmp_path: Path) -> 
     payload = [raw(c) for c in data]
     path = str(tmp_path / "zero.db")
     with closing(candle_cache.CandleCache(db_path=path)) as cache:
-        async with httpx.AsyncClient(
+        async with httpx2.AsyncClient(
             base_url="https://api.test",
-            transport=httpx.MockTransport(
-                lambda request: httpx.Response(
+            transport=httpx2.MockTransport(
+                lambda request: httpx2.Response(
                     200, json={"result": {"candles": payload, "nextBefore": None}}
                 )
             ),
@@ -187,13 +191,13 @@ async def test_short_history_keeps_ready_indicators_through_mcp(
     assert expected is not None and all(
         getattr(expected, field) is not None for field in fields
     )
-    requests: list[httpx.Request] = []
+    requests: list[httpx2.Request] = []
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         assert request.method == "GET" and request.url.path == "/api/v1/candles"
         assert "before" not in request.url.params
         requests.append(request)
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "result": {
@@ -203,18 +207,20 @@ async def test_short_history_keeps_ready_indicators_through_mcp(
             },
         )
 
-    async with httpx.AsyncClient(
-        base_url="https://api.test", transport=httpx.MockTransport(handle)
-    ) as http:
-        async with Client(build_server(client=http)) as client:
-            response = await client.call_tool(
-                "analyze_indicators",
-                {
-                    "symbol": "005930",
-                    "interval": "1d",
-                    "lookback": 30,
-                },
-            )
+    async with (
+        httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(handle)
+        ) as http,
+        Client(build_server(client=http)) as client,
+    ):
+        response = await client.call_tool(
+            "analyze_indicators",
+            {
+                "symbol": "005930",
+                "interval": "1d",
+                "lookback": 30,
+            },
+        )
     assert not response.is_error and len(requests) == 1
     assert response.data["bars"] == length < 30
     assert response.data[section][name] == {

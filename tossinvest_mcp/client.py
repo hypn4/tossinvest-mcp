@@ -1,15 +1,15 @@
-"""인증/기본 헤더/재시도가 설정된 httpx.AsyncClient 생성."""
+"""인증/기본 헤더/재시도가 설정된 httpx2.AsyncClient 생성."""
 
 from __future__ import annotations
 
-import httpx
+import httpx2
 
 from tossinvest_mcp.auth import ClientCredentialsAuth
 from tossinvest_mcp.config import Settings
 from tossinvest_mcp.retry import RetryTransport
 
 
-def build_client(settings: Settings) -> httpx.AsyncClient:
+def build_client(settings: Settings) -> httpx2.AsyncClient:
     """토스증권 Open API 호출용 AsyncClient 를 만든다.
 
     - base_url + OAuth2 Client Credentials 인증 부착
@@ -25,18 +25,18 @@ def build_client(settings: Settings) -> httpx.AsyncClient:
         token_cache_path=settings.token_cache_path,
         # 토큰 발급(AUTH 5rps)도 429 재시도로 보호. 재발급은 이전 토큰을 무효화한다.
         transport=RetryTransport(
-            httpx.AsyncHTTPTransport(), max_retries=settings.max_retries
+            httpx2.AsyncHTTPTransport(), max_retries=settings.max_retries
         ),
     )
     transport = RetryTransport(
-        httpx.AsyncHTTPTransport(),
+        httpx2.AsyncHTTPTransport(),
         max_retries=settings.max_retries,
     )
     headers: dict[str, str] = {}
     if settings.default_account_seq is not None:
         headers["X-Tossinvest-Account"] = str(settings.default_account_seq)
 
-    return httpx.AsyncClient(
+    return httpx2.AsyncClient(
         base_url=settings.base_url,
         auth=auth,
         transport=transport,

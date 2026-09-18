@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
@@ -38,15 +38,15 @@ def calendar() -> dict[str, Any]:
     }
 
 
-def mock_http(latest: str | None, mode: str = "valid") -> httpx.AsyncClient:
-    def handler(request: httpx.Request) -> httpx.Response:
+def mock_http(latest: str | None, mode: str = "valid") -> httpx2.AsyncClient:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         if request.url.path == "/api/v1/stocks":
-            return httpx.Response(
+            return httpx2.Response(
                 200, json={"result": [{"symbol": "0101N0", "currency": "KRW"}]}
             )
         if request.url.path == "/api/v1/market-calendar/US":
             if mode == "http-error":
-                return httpx.Response(503, json={"error": {"message": "unavailable"}})
+                return httpx2.Response(503, json={"error": {"message": "unavailable"}})
             data = calendar() if mode == "valid" else {}
             if mode == "malformed":
                 data = {
@@ -54,9 +54,9 @@ def mock_http(latest: str | None, mode: str = "valid") -> httpx.AsyncClient:
                         "afterMarket": {"startTime": "invalid", "endTime": "invalid"}
                     }
                 }
-            return httpx.Response(200, json={"result": data})
+            return httpx2.Response(200, json={"result": data})
         assert request.url.path == "/api/v1/candles"
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "result": {
@@ -66,8 +66,8 @@ def mock_http(latest: str | None, mode: str = "valid") -> httpx.AsyncClient:
             },
         )
 
-    return httpx.AsyncClient(
-        base_url="https://api.test", transport=httpx.MockTransport(handler)
+    return httpx2.AsyncClient(
+        base_url="https://api.test", transport=httpx2.MockTransport(handler)
     )
 
 
@@ -282,19 +282,19 @@ async def test_mcp_refreshes_unusable_cached_calendar_once(
     calls: list[str] = []
     latest = [raw(candle(f"2026-09-16T{at}:00-04:00")) for at in ("11:59", "12:00")]
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         if request.url.path == "/api/v1/market-calendar/US":
             calls.append(request.url.path)
-            return httpx.Response(200, json={"result": calendar()})
+            return httpx2.Response(200, json={"result": calendar()})
         assert request.url.path == "/api/v1/candles"
-        return httpx.Response(
+        return httpx2.Response(
             200, json={"result": {"candles": latest, "nextBefore": None}}
         )
 
     with closing(CandleCache(db_path=str(tmp_path / "calendar.db"))) as cache:
         await cache.set_calendar("US", stored, now=now)
-        async with httpx.AsyncClient(
-            base_url="https://api.test", transport=httpx.MockTransport(handler)
+        async with httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(handler)
         ) as http:
             mcp = FastMCP("calendar-recovery")
             a.register_analytics(mcp, http, cache=cache)
@@ -323,22 +323,22 @@ async def test_failed_calendar_refresh_is_bounded_and_preserves_session_policy()
     calls = 0
     healthy = False
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         nonlocal calls
         calls += 1
         assert request.url.path == "/api/v1/market-calendar/US"
         return (
-            httpx.Response(200, json={"result": calendar()})
+            httpx2.Response(200, json={"result": calendar()})
             if healthy
-            else httpx.Response(503)
+            else httpx2.Response(503)
         )
 
     with closing(CandleCache()) as cache:
         partial = calendar()
         del partial["today"]["regularMarket"]["endTime"]
         await cache.set_calendar("US", partial, now=now)
-        async with httpx.AsyncClient(
-            base_url="https://api.test", transport=httpx.MockTransport(handler)
+        async with httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(handler)
         ) as http:
             bars = [candle("2026-09-16T12:00:00-04:00")]
             with pytest.raises(ToolError, match="세션"):

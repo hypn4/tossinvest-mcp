@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 from fastmcp import Client, FastMCP
 
@@ -58,12 +58,12 @@ async def test_malformed_older_page_is_not_a_successful_end_of_history(
     with closing(cache):
         (await seed_cache(cache, "AAPL", "1m", baseline))
 
-        def handle(request: httpx.Request) -> httpx.Response:
+        def handle(request: httpx2.Request) -> httpx2.Response:
             payload = bad if "before" in request.url.params else page([33, 34], "older")
-            return httpx.Response(200, json={"result": payload})
+            return httpx2.Response(200, json={"result": payload})
 
-        async with httpx.AsyncClient(
-            base_url="https://api.test", transport=httpx.MockTransport(handle)
+        async with httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(handle)
         ) as client:
             with pytest.raises(a.ToolError, match="캔들"):
                 await a._fetch_candles(client, "AAPL", "1m", 5, cache)
@@ -73,10 +73,10 @@ async def test_malformed_older_page_is_not_a_successful_end_of_history(
 @pytest.mark.parametrize("cursor", [False, 3, [], {}, "", "   "])
 async def test_invalid_cursor_is_rejected_before_cache_publication(cursor: Any) -> None:
     with closing(candle_cache.CandleCache()) as cache:
-        async with httpx.AsyncClient(
+        async with httpx2.AsyncClient(
             base_url="https://api.test",
-            transport=httpx.MockTransport(
-                lambda request: httpx.Response(
+            transport=httpx2.MockTransport(
+                lambda request: httpx2.Response(
                     200, json={"result": page([33, 34], cursor)}
                 )
             ),
@@ -108,12 +108,12 @@ async def test_empty_or_missing_only_page_with_cursor_does_not_end_pagination(
     )
     cursors: list[str | None] = []
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         cursors.append(request.url.params.get("before"))
-        return httpx.Response(200, json={"result": replies[len(cursors) - 1]})
+        return httpx2.Response(200, json={"result": replies[len(cursors) - 1]})
 
-    async with httpx.AsyncClient(
-        base_url="https://api.test", transport=httpx.MockTransport(handle)
+    async with httpx2.AsyncClient(
+        base_url="https://api.test", transport=httpx2.MockTransport(handle)
     ) as client:
         result = await a._fetch_candles(
             client, "AAPL", "1m", 2 if empty_first else 3, cache
@@ -143,7 +143,7 @@ async def test_unfinished_pagination_never_replaces_a_valid_snapshot(
     with closing(cache):
         (await seed_cache(cache, "AAPL", "1m", baseline))
 
-        def handle(request: httpx.Request) -> httpx.Response:
+        def handle(request: httpx2.Request) -> httpx2.Response:
             nonlocal calls
             calls += 1
             assert calls <= 2, "Must fail without spinning or requesting a third page"
@@ -152,10 +152,10 @@ async def test_unfinished_pagination_never_replaces_a_valid_snapshot(
                 if calls == 1
                 else page([31, 32], "older" if stop == "cycle" else "further")
             )
-            return httpx.Response(200, json={"result": payload})
+            return httpx2.Response(200, json={"result": payload})
 
-        async with httpx.AsyncClient(
-            base_url="https://api.test", transport=httpx.MockTransport(handle)
+        async with httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(handle)
         ) as client:
             with pytest.raises(a.ToolError, match="캔들"):
                 await a._fetch_candles(client, "AAPL", "1m", 6, cache)
@@ -168,10 +168,10 @@ async def test_legitimate_short_final_page_is_allowed(cursor_present: bool) -> N
     payload = page([33, 34])
     if not cursor_present:
         del payload["nextBefore"]
-    async with httpx.AsyncClient(
+    async with httpx2.AsyncClient(
         base_url="https://api.test",
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(200, json={"result": payload})
+        transport=httpx2.MockTransport(
+            lambda request: httpx2.Response(200, json={"result": payload})
         ),
     ) as client:
         assert await a._fetch_candles(client, "AAPL", "1m", 10, CandleCache()) == [
@@ -183,14 +183,14 @@ async def test_legitimate_short_final_page_is_allowed(cursor_present: bool) -> N
 async def test_enough_data_does_not_fetch_unneeded_pages() -> None:
     calls = 0
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         nonlocal calls
         calls += 1
         assert "before" not in request.url.params
-        return httpx.Response(200, json={"result": page([33, 34], "not-needed")})
+        return httpx2.Response(200, json={"result": page([33, 34], "not-needed")})
 
-    async with httpx.AsyncClient(
-        base_url="https://api.test", transport=httpx.MockTransport(handle)
+    async with httpx2.AsyncClient(
+        base_url="https://api.test", transport=httpx2.MockTransport(handle)
     ) as client:
         assert await a._fetch_candles(client, "AAPL", "1m", 2, CandleCache()) == [
             bar(33),
@@ -207,18 +207,18 @@ async def test_mcp_page_error_keeps_snapshot_and_later_recovers(
     broken = True
     baseline = [bar(30, 100.0)]
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         payload = (
             ([] if broken else page([31, 32]))
             if "before" in request.url.params
             else page([33, 34], "older")
         )
-        return httpx.Response(200, json={"result": payload})
+        return httpx2.Response(200, json={"result": payload})
 
     with closing(candle_cache.CandleCache(db_path=str(tmp_path / "mcp.db"))) as cache:
         (await seed_cache(cache, "005930", "1m", baseline))
-        async with httpx.AsyncClient(
-            base_url="https://api.test", transport=httpx.MockTransport(handle)
+        async with httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(handle)
         ) as http:
             mcp = FastMCP("page-contract")
             a.register_analytics(mcp, http, cache=cache)
@@ -248,14 +248,14 @@ async def test_later_overlapping_pages_cannot_rewrite_newer_page_values() -> Non
     calls = 0
     cache = CandleCache()
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         nonlocal calls
         result = replies[calls]
         calls += 1
-        return httpx.Response(200, json={"result": result})
+        return httpx2.Response(200, json={"result": result})
 
-    async with httpx.AsyncClient(
-        base_url="https://api.test", transport=httpx.MockTransport(handle)
+    async with httpx2.AsyncClient(
+        base_url="https://api.test", transport=httpx2.MockTransport(handle)
     ) as client:
         result = await a._fetch_candles(client, "AAPL", "1m", 5, cache)
     assert result == [bar(minute) for minute in range(31, 36)]
@@ -267,10 +267,10 @@ async def test_later_overlapping_pages_cannot_rewrite_newer_page_values() -> Non
 
 async def test_invalid_json_is_a_page_error() -> None:
     cache = CandleCache()
-    async with httpx.AsyncClient(
+    async with httpx2.AsyncClient(
         base_url="https://api.test",
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(200, text="not JSON")
+        transport=httpx2.MockTransport(
+            lambda request: httpx2.Response(200, text="not JSON")
         ),
     ) as client:
         with pytest.raises(a.ToolError, match="캔들"):
@@ -282,10 +282,10 @@ async def test_malformed_latest_page_is_not_disguised_as_stale_cache(bad: Any) -
     baseline = [bar(30)]
     with closing(candle_cache.CandleCache()) as cache:
         (await seed_cache(cache, "AAPL", "1m", baseline))
-        async with httpx.AsyncClient(
+        async with httpx2.AsyncClient(
             base_url="https://api.test",
-            transport=httpx.MockTransport(
-                lambda request: httpx.Response(200, json={"result": bad})
+            transport=httpx2.MockTransport(
+                lambda request: httpx2.Response(200, json={"result": bad})
             ),
         ) as client:
             with pytest.raises(a.ToolError, match="캔들"):
@@ -298,14 +298,14 @@ async def test_terminal_cursor_on_last_allowed_page_is_success(
 ) -> None:
     monkeypatch.setattr(a, "_MAX_PAGES", 1)
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         payload = (
             page([31, 32]) if "before" in request.url.params else page([33, 34], "last")
         )
-        return httpx.Response(200, json={"result": payload})
+        return httpx2.Response(200, json={"result": payload})
 
-    async with httpx.AsyncClient(
-        base_url="https://api.test", transport=httpx.MockTransport(handle)
+    async with httpx2.AsyncClient(
+        base_url="https://api.test", transport=httpx2.MockTransport(handle)
     ) as client:
         assert await a._fetch_candles(client, "AAPL", "1m", 10, CandleCache()) == [
             bar(minute) for minute in range(31, 35)
