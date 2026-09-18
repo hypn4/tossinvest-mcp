@@ -4,6 +4,16 @@
 직접 생성/가공하지 않으며, `openapi.json` 한 개가 **REST 문서이자 MCP 툴 생성 엔진**이다.
 이 `SOURCE.md`는 프로젝트에서 관리하는 출처·호환성 기록이다.
 
+## 런타임 null 허용 호환성
+
+2026-09-18의 실제 읽기 검증에서 `SINGLE` 조건주문 응답의 `second: null`이
+OpenAPI 3.1 출력 검증에서 거부되는 것을 확인했다. v1.2.17의 해당 속성은 `allOf`에
+레거시 `nullable: true`를 사용한다. `load_spec()`는 원본 파일을 바꾸지 않고 메모리에서
+기존 제약 전체와 null의 `anyOf`로 변환한다. 대상은 component schema이며 현재 발견된
+선언은 `ConditionalOrderCreateRequest`, `ConditionalOrderModifyRequest`,
+`ConditionalOrderDetailResponse`의 `second` 세 곳이다. 설명·필수값·비-null 제약을 유지하고
+예제와 기본값 데이터는 변환하지 않는다. 기존 계좌 헤더 보정 이외의 다른 원본 내용은 유지한다.
+
 ## 고정 버전
 
 - **토스증권 Open API `v1.2.17`** (OpenAPI `3.1.0`)

@@ -30,6 +30,13 @@ Claude 같은 AI 에이전트가 국내·미국 주식의 시세/보유 종목/�
 읽기 전용 도구는 **32개**, 거래 활성화 시 **38개**입니다. 런타임에 사양을 자동 교체하지 않습니다.
 원본 URL·검증 해시·버전별 변경점은 [`spec/SOURCE.md`](tossinvest_mcp/spec/SOURCE.md)에 기록합니다.
 
+원본 OpenAPI 파일은 수정하지 않습니다. `load_spec()`가 메모리에 읽은 component schema의
+레거시 `nullable: true`만 JSON Schema의 `anyOf: [기존 제약, {type: null}]`로 보정합니다.
+현재 v1.2.17에서는 조건주문 생성·수정·조회 모델의 `second` 세 곳이 대상입니다.
+따라서 `SINGLE` 조회의 `second: null`을 데이터 변경 없이 처리하면서, `first`의 필수 여부와
+비-null 객체의 필드·enum 검증은 유지합니다. 예제·기본값 데이터에는 이 변환을 적용하지 않으며,
+이미 표준 null 허용 표현을 쓰는 스키마도 그대로 둡니다. 출력 검증을 끄는 우회는 사용하지 않습니다.
+
 이 서버는 **REST API와 계산형 분석**을 지원합니다. 토스증권의 별도 AsyncAPI 기반
 WebSocket 실시간 구독·이벤트 스트리밍은 아직 구현하지 않았습니다.
 

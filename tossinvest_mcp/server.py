@@ -75,18 +75,94 @@ def _annotate_component(route: HTTPRoute, component: object) -> None:
     )
 
 
+def _normalize_nullable_schema(schema: Any) -> None:
+    """Translate the vendor's legacy nullable in component Schema Objects only.
+
+    An anyOf wraps ALL original assertions, including $ref/allOf/enum. Merely
+    adding a null type beside allOf still rejects null. Schema-valued keywords
+    are visited explicitly so examples, defaults and extension data stay intact.
+    Mutates only the freshly loaded in-memory document; references stay local.
+    """
+    if not isinstance(schema, dict):
+        return
+    for key in (
+        "properties",
+        "patternProperties",
+        "$defs",
+        "definitions",
+        "dependentSchemas",
+    ):
+        children = schema.get(key)
+        if isinstance(children, dict):
+            for child in children.values():
+                _normalize_nullable_schema(child)
+    for key in ("allOf", "anyOf", "oneOf", "prefixItems"):
+        children = schema.get(key)
+        if isinstance(children, list):
+            for child in children:
+                _normalize_nullable_schema(child)
+    for key in (
+        "items",
+        "additionalProperties",
+        "unevaluatedProperties",
+        "unevaluatedItems",
+        "contains",
+        "propertyNames",
+        "not",
+        "if",
+        "then",
+        "else",
+        "contentSchema",
+    ):
+        _normalize_nullable_schema(schema.get(key))
+    if schema.get("nullable") is not True:
+        return
+    original = dict(schema)
+    del original["nullable"]
+    # Keep documentation and reference scopes at their original location.
+    metadata = {
+        key: original.pop(key)
+        for key in (
+            "title",
+            "description",
+            "default",
+            "example",
+            "examples",
+            "deprecated",
+            "readOnly",
+            "writeOnly",
+            "$id",
+            "$schema",
+            "$anchor",
+            "$dynamicAnchor",
+            "$defs",
+            "definitions",
+        )
+        if key in original
+    }
+    schema.clear()
+    schema.update(metadata)
+    schema["anyOf"] = [original, {"type": "null"}]
+
+
 def load_spec(path: Path | None = None) -> dict[str, Any]:
-    """pin 된 스펙(패키지 동봉)을 로드하고 계좌 헤더를 보정한다.
+    """pin 된 원본은 보존하고 런타임 계좌 헤더·null 허용 표현을 보정한다.
 
     `X-Tossinvest-Account`(components.parameters.AccountSeq)에 대해:
     1. `required=False` 로 완화 -> 전역 기본값(클라이언트 헤더)이 있으면 생략 가능,
        필요 시 툴 인자로 호출별 override.
     2. schema 타입을 `integer` -> `string` 으로 보정. HTTP 헤더 값은 항상 문자열이며,
        정수로 두면 FastMCP 가 httpx 에 int 를 넘겨 `Header value must be str` 로 실패한다.
+
+    OpenAPI 3.1 문서의 component schema에 남은 nullable=true는 JSON Schema의
+    anyOf(original, null)로 변환한다. 필수값·enum·비-null 객체 검증은 그대로 유지한다.
     """
     spec_path = path or _packaged_spec_path()
     with spec_path.open(encoding="utf-8") as f:
         spec: dict[str, Any] = json.load(f)
+
+    for schema in spec.get("components", {}).get("schemas", {}).values():
+        _normalize_nullable_schema(schema)
 
     account_seq = spec.get("components", {}).get("parameters", {}).get("AccountSeq")
     if account_seq is not None:
