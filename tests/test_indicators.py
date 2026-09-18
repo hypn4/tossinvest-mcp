@@ -8,7 +8,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
-from talipp.indicators import MACD
+from talipp.indicators import ADX, MACD, Stoch
+from talipp.ohlcv import OHLCVFactory
 
 from tests.factories import bar_series
 from tests.factories import bar_series as bars
@@ -352,3 +353,41 @@ def test_macd_readiness_follows_complete_library_output(length: int) -> None:
         assert actual["macd"] == round(expected.macd, 4)
         assert actual["signal"] == round(expected.signal, 4)
         assert actual["histogram"] == round(expected.histogram, 4)
+
+
+@pytest.mark.parametrize("name", ["stoch", "adx"])
+def test_composite_readiness_uses_current_complete_output(name: str) -> None:
+    candles = _series()
+    ohlcv = OHLCVFactory.from_matrix(
+        [
+            [c[key] for key in ("open", "high", "low", "close", "volume")]
+            for c in candles
+        ]
+    )
+    if name == "stoch":
+        expected = Stoch(period=14, smoothing_period=3, input_values=ohlcv)
+        lengths = (1, 13, 14, 15, 16, 17, 18, N)
+        section, fields = "momentum", ("k", "d")
+    else:
+        expected = ADX(di_period=14, adx_period=14, input_values=ohlcv)
+        lengths = (1, 14, 15, 27, 28, 29, N)
+        section, fields = "trend", ("adx", "plus_di", "minus_di")
+    for length in lengths:
+        current = expected[length - 1]
+        actual = compute_indicators(candles[:length])[section]
+        if current is None or any(getattr(current, field) is None for field in fields):
+            assert actual[name] is None, (name, length)
+            assert actual[f"{name}_state"] is None, (name, length)
+        else:
+            assert actual[name] == {
+                field: round(getattr(current, field), 2) for field in fields
+            }, (name, length)
+            assert actual[f"{name}_state"] is not None, (name, length)
+
+    # A complete zero is data, not a missing output or a reason to delay readiness.
+    flat = bar_series([10.0] * 28)
+    for candle in flat:
+        candle.update(open=10.0, high=12.0, low=10.0)
+    zero = compute_indicators(flat[:16] if name == "stoch" else flat)[section]
+    assert zero[name] == dict.fromkeys(fields, 0.0)
+    assert zero[f"{name}_state"] == ("과매도" if name == "stoch" else "횡보")

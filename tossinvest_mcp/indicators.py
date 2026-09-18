@@ -128,16 +128,20 @@ def compute_indicators(candles: CandleInput) -> dict[str, Any]:
     ema50 = _last_if(n >= 50, lambda: EMA(period=50, input_values=closes))
     sma20 = _last_if(n >= 20, lambda: SMA(period=20, input_values=closes))
     sma60 = _last_if(n >= 60, lambda: SMA(period=60, input_values=closes))
-    adx_v = _last_if(
-        n > 28, lambda: ADX(di_period=14, adx_period=14, input_values=ohlcv)
-    )
+    # Composite outputs may exist before all their fields are ready. Inspect the
+    # current result, without duplicating the library's warmup rules or backfilling.
+    adx_v = ADX(di_period=14, adx_period=14, input_values=ohlcv)[-1]
+    if adx_v is not None and any(
+        value is None for value in (adx_v.adx, adx_v.plus_di, adx_v.minus_di)
+    ):
+        adx_v = None
     st_v = _last_if(
         n > 10, lambda: SuperTrend(atr_period=10, mult=3, input_values=ohlcv)
     )
     rsi = _last_if(n > 14, lambda: RSI(period=14, input_values=closes))
-    stoch_v = _last_if(
-        n > 17, lambda: Stoch(period=14, smoothing_period=3, input_values=ohlcv)
-    )
+    stoch_v = Stoch(period=14, smoothing_period=3, input_values=ohlcv)[-1]
+    if stoch_v is not None and any(value is None for value in (stoch_v.k, stoch_v.d)):
+        stoch_v = None
     # The line becomes available before its signal/histogram. Read the current
     # library result instead of a second, potentially inconsistent warmup formula.
     macd_v = MACD(fast_period=12, slow_period=26, signal_period=9, input_values=closes)[

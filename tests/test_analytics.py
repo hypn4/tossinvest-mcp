@@ -12,6 +12,8 @@ import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 from pydantic import TypeAdapter, ValidationError
+from talipp.indicators import ADX, Stoch
+from talipp.ohlcv import OHLCVFactory
 
 from tests.factories import bar_series, raw
 from tossinvest_mcp import analytics as a
@@ -158,3 +160,65 @@ async def test_zero_price_survives_mcp_and_sqlite_round_trip(tmp_path: Path) -> 
                 json.dumps(result.data, allow_nan=False)
     with closing(candle_cache.CandleCache(db_path=path)) as restored:
         assert (await restored.snapshot("005930", "1d")) == [data[0]]
+
+
+@pytest.mark.parametrize(
+    ("length", "name"), [(16, "stoch"), (17, "stoch"), (28, "adx")]
+)
+async def test_short_history_keeps_ready_indicators_through_mcp(
+    length: int, name: str
+) -> None:
+    prices = [100.0 + i * 0.1 + (i % 3) * 0.4 for i in range(length)]
+    candles = bar_series(prices, step=timedelta(days=1))
+    for candle in candles:
+        candle.update(high=candle["close"] + 2, low=candle["close"] - 1)
+    ohlcv = OHLCVFactory.from_matrix(
+        [
+            [c[key] for key in ("open", "high", "low", "close", "volume")]
+            for c in candles
+        ]
+    )
+    if name == "stoch":
+        expected = Stoch(period=14, smoothing_period=3, input_values=ohlcv)[-1]
+        section, fields = "momentum", ("k", "d")
+    else:
+        expected = ADX(di_period=14, adx_period=14, input_values=ohlcv)[-1]
+        section, fields = "trend", ("adx", "plus_di", "minus_di")
+    assert expected is not None and all(
+        getattr(expected, field) is not None for field in fields
+    )
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET" and request.url.path == "/api/v1/candles"
+        assert "before" not in request.url.params
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "result": {
+                    "candles": [raw(c) for c in candles],
+                    "nextBefore": None,
+                }
+            },
+        )
+
+    async with httpx.AsyncClient(
+        base_url="https://api.test", transport=httpx.MockTransport(handle)
+    ) as http:
+        async with Client(build_server(client=http)) as client:
+            response = await client.call_tool(
+                "analyze_indicators",
+                {
+                    "symbol": "005930",
+                    "interval": "1d",
+                    "lookback": 30,
+                },
+            )
+    assert not response.is_error and len(requests) == 1
+    assert response.data["bars"] == length < 30
+    assert response.data[section][name] == {
+        field: round(getattr(expected, field), 2) for field in fields
+    }
+    assert response.data[section][f"{name}_state"] is not None
+    json.dumps(response.data, allow_nan=False)
