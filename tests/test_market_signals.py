@@ -13,6 +13,110 @@ from tossinvest_mcp.indicators import _trade_flow, summarize_microstructure
 from tossinvest_mcp.server import build_server
 
 
+def _signal_payloads() -> dict[str, Any]:
+    return {
+        "stocks/005930/warnings": [{"warningType": "INVESTMENT_RISK"}],
+        "stocks": [
+            {"symbol": "005930", "koreanMarketDetail": {"krxTradingSuspended": True}}
+        ],
+        "prices": [{"symbol": "005930", "lastPrice": "10"}],
+        "price-limits": {"upperLimitPrice": "13", "lowerLimitPrice": "7"},
+        "orderbook": {"asks": [{"volume": "2"}], "bids": [{"volume": "3"}]},
+        "trades": [],
+        "candles": {"candles": [], "nextBefore": None},
+    }
+
+
+@pytest.mark.parametrize("quote", [None, "0", "-1", "NaN"])
+def test_price_limits_survive_an_unusable_quote(quote: Any) -> None:
+    facts = summarize_microstructure(
+        warnings=[],
+        kr_detail=None,
+        last_price=quote,
+        limits={"upperLimitPrice": "13", "lowerLimitPrice": "7"},
+        orderbook={"asks": [], "bids": []},
+        trades=[],
+        volume_ctx={},
+    )["limit"]
+    assert facts["upper_limit_price"] == 13
+    assert facts["lower_limit_price"] == 7
+    assert all(
+        facts[key] is None
+        for key in ("pct_to_upper", "pct_to_lower", "near_upper", "near_lower")
+    )
+    assert "현재가" in facts["note"] and "가격제한 없음" not in facts["note"]
+
+
+def test_unknown_absent_and_one_sided_limits_are_distinguished() -> None:
+    def result(limits: dict[str, Any]) -> dict[str, Any]:
+        return summarize_microstructure(
+            warnings=[],
+            kr_detail=None,
+            last_price="10",
+            limits=limits,
+            orderbook={"asks": [], "bids": []},
+            trades=[],
+            volume_ctx={},
+        )["limit"]
+
+    assert "가격제한 없음" not in result({})["note"]
+    assert (
+        "가격제한 없음"
+        in result({"upperLimitPrice": None, "lowerLimitPrice": None})["note"]
+    )
+    partial = result({"upperLimitPrice": "13", "lowerLimitPrice": None})
+    assert partial["upper_limit_price"] == 13 and partial["lower_limit_price"] is None
+    assert partial["pct_to_upper"] == 30 and partial["pct_to_lower"] is None
+    assert partial["near_upper"] is False and partial["near_lower"] is None
+
+
+async def test_missing_quote_preserves_limit_evidence_and_recovers() -> None:
+    payloads = _signal_payloads()
+    quote_status = 200
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        key = request.url.path.removeprefix("/api/v1/")
+        return httpx.Response(
+            quote_status if key == "prices" else 200, json={"result": payloads[key]}
+        )
+
+    async with httpx.AsyncClient(
+        base_url="https://api.test", transport=httpx.MockTransport(handle)
+    ) as http:
+        async with Client(build_server(client=http)) as client:
+            for quote in (
+                [],
+                [{"symbol": "OTHER", "lastPrice": "10"}],
+                [{"symbol": "005930", "lastPrice": None}],
+                [{"symbol": "005930", "lastPrice": "NaN"}],
+                [{"symbol": "005930", "lastPrice": "0"}],
+            ):
+                payloads["prices"] = quote
+                data = (
+                    await client.call_tool("get_market_signals", {"symbol": "005930"})
+                ).data
+                assert data["unavailable"] == ["prices"]
+                assert data["limit"]["upper_limit_price"] == 13
+                assert data["limit"]["pct_to_upper"] is None
+                assert data["warnings"][0]["type"] == "INVESTMENT_RISK"
+                assert data["orderbook"]["bid_ask_ratio"] == 1.5
+                json.dumps(data, allow_nan=False)
+            quote_status = 503
+            data = (
+                await client.call_tool("get_market_signals", {"symbol": "005930"})
+            ).data
+            assert data["unavailable"] == ["prices"]
+            assert data["limit"]["upper_limit_price"] == 13
+            quote_status = 200
+            payloads["prices"] = [{"symbol": "005930", "lastPrice": "10"}]
+            data = (
+                await client.call_tool("get_market_signals", {"symbol": "005930"})
+            ).data
+            assert "unavailable" not in data
+            assert data["limit"]["pct_to_upper"] == 30
+            assert data["limit"]["near_upper"] is False
+
+
 def test_microstructure_orderbook_and_flow() -> None:
     facts = summarize_microstructure(
         warnings=[
@@ -100,17 +204,7 @@ async def test_malformed_component_preserves_other_signals_and_recovers(
     bad: Any,
     section: str,
 ) -> None:
-    healthy: dict[str, Any] = {
-        "stocks/005930/warnings": [{"warningType": "INVESTMENT_RISK"}],
-        "stocks": [
-            {"symbol": "005930", "koreanMarketDetail": {"krxTradingSuspended": True}}
-        ],
-        "prices": [{"symbol": "005930", "lastPrice": "10"}],
-        "price-limits": {"upperLimitPrice": "13", "lowerLimitPrice": "7"},
-        "orderbook": {"asks": [{"volume": "2"}], "bids": [{"volume": "3"}]},
-        "trades": [],
-        "candles": {"candles": [], "nextBefore": None},
-    }
+    healthy = _signal_payloads()
     broken = True
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -127,7 +221,12 @@ async def test_malformed_component_preserves_other_signals_and_recovers(
             result = await client.call_tool("get_market_signals", {"symbol": "005930"})
             assert not result.is_error
             assert result.data["unavailable"] == [name]
-            assert result.data[section] is None
+            if name == "prices":
+                # Losing the quote must not discard separately observed limits.
+                assert result.data["limit"]["upper_limit_price"] == 13
+                assert result.data["limit"]["pct_to_upper"] is None
+            else:
+                assert result.data[section] is None
             if name != "warnings":
                 assert result.data["warnings"][0]["type"] == "INVESTMENT_RISK"
             if name != "orderbook":

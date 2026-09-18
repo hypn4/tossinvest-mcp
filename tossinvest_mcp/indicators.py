@@ -332,6 +332,40 @@ def _trade_flow(trades: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _price_limit_context(last_price: Any, limits: dict[str, Any]) -> dict[str, Any]:
+    """Keep limit existence separate from quote-dependent proximity calculations."""
+    up, lo, lp = (
+        _f(limits.get("upperLimitPrice")),
+        _f(limits.get("lowerLimitPrice")),
+        _f(last_price),
+    )
+    result: dict[str, Any] = {
+        "upper_limit_price": _r(up),
+        "lower_limit_price": _r(lo),
+        "pct_to_upper": None,
+        "pct_to_lower": None,
+        "near_upper": None,
+        "near_lower": None,
+    }
+    if all(
+        key in limits and limits[key] is None
+        for key in ("upperLimitPrice", "lowerLimitPrice")
+    ):
+        result["note"] = "가격제한 없음(해외 등)"
+    elif up is None and lo is None:
+        result["note"] = "가격제한 정보 미제공 또는 유효하지 않음"
+    elif lp is None or lp <= 0:
+        result["note"] = "현재가 미제공 또는 유효하지 않아 가격제한 근접도 계산 불가"
+    else:
+        if up is not None and up > 0:
+            result["pct_to_upper"] = _r((up / lp - 1) * 100, 2)
+            result["near_upper"] = (lp / up) >= 0.97
+        if lo is not None and lo > 0:
+            result["pct_to_lower"] = _r((lp / lo - 1) * 100, 2)
+            result["near_lower"] = (lp / lo) <= 1.03
+    return result
+
+
 def summarize_microstructure(
     *,
     warnings: list[dict[str, Any]] | None,
@@ -358,19 +392,7 @@ def summarize_microstructure(
             "krx_trading_suspended": kr_detail.get("krxTradingSuspended"),
         }
 
-    up, lo, lp = (
-        _f(limits.get("upperLimitPrice")),
-        _f(limits.get("lowerLimitPrice")),
-        _f(last_price),
-    )
-    limit: dict[str, Any] = {}
-    if up and lp:
-        limit["pct_to_upper"] = _r((up / lp - 1) * 100, 2)
-        limit["near_upper"] = (lp / up) >= 0.97
-    if lo and lp:
-        limit["pct_to_lower"] = _r((lp / lo - 1) * 100, 2)
-        limit["near_lower"] = (lp / lo) <= 1.03
-    facts["limit"] = limit or {"note": "가격제한 없음(해외 등)"}
+    facts["limit"] = _price_limit_context(last_price, limits)
 
     asks = sum(_f(a.get("volume")) or 0 for a in orderbook.get("asks", []))
     bids = sum(_f(b.get("volume")) or 0 for b in orderbook.get("bids", []))

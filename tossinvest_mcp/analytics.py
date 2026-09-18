@@ -47,9 +47,11 @@ _READ_ONLY = ToolAnnotations(
 _SYMBOL = Annotated[
     str,
     Field(
+        # Same rule as the pinned SymbolQuery; a contract test detects drift.
+        pattern=r"^[A-Za-z0-9.\-]+$",
         description="종목 심볼. KRX: 6자리 종목코드 "
         "(숫자 또는 영문·숫자 조합; 예: 005930, 0101N0), US: 영문 티커 (예: AAPL). "
-        "영문 대/소문자, 숫자, '.', '-' 만 허용한다."
+        "영문 대/소문자, 숫자, '.', '-' 만 허용한다.",
     ),
 ]
 
@@ -492,7 +494,20 @@ def register_analytics(
         ctx = _ok(results[6], "candles", [])
 
         kr_detail = stocks[0].get("koreanMarketDetail") if stocks else None
-        last_price = prices[0].get("lastPrice") if prices else None
+        # A valid empty list is still missing evidence for the requested symbol.
+        # Never use a different symbol's quote or invent a price of zero.
+        last_price = _f(
+            next(
+                (
+                    row.get("lastPrice")
+                    for row in prices
+                    if str(row.get("symbol", "")).upper() == symbol.upper()
+                ),
+                None,
+            )
+        )
+        if (last_price is None or last_price <= 0) and "prices" not in unavailable:
+            unavailable.append("prices")
         facts = summarize_microstructure(
             warnings=warnings,
             kr_detail=kr_detail,
@@ -507,14 +522,15 @@ def register_analytics(
             fields = {
                 "warnings": "warnings",
                 "stocks": "kr_flags",
-                "prices": "limit",
                 "price_limits": "limit",
                 "orderbook": "orderbook",
                 "trades": "trade_flow",
                 "candles": "volume_surge",
             }
             for name in unavailable:
-                facts[fields[name]] = None
+                # A missing quote affects proximity, not separately known limits.
+                if name in fields:
+                    facts[fields[name]] = None
             facts["unavailable"] = unavailable
         return {"symbol": symbol, **facts}
 

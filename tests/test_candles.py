@@ -239,8 +239,11 @@ def test_microstructure_does_not_interpret_invalid_prices() -> None:
         trades=[{"price": "inf", "volume": "1", "timestamp": "t1"}],
         volume_ctx={"latest": None, "avg": None, "spike_ratio": None},
     )
-    assert "near_upper" not in result["limit"]
-    assert "near_lower" not in result["limit"]
+    # Unusable proximity is explicit null; valid independent evidence survives.
+    assert result["limit"]["near_upper"] is None
+    assert result["limit"]["near_lower"] is None
+    assert result["limit"]["upper_limit_price"] is None
+    assert result["limit"]["lower_limit_price"] == 1.0
     assert result["trade_flow"]["sample"] == 0
     json.dumps(result, allow_nan=False)
 
