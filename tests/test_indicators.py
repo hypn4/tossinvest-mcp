@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
+from talipp.indicators import MACD
 
 from tests.factories import bar_series
 from tests.factories import bar_series as bars
@@ -335,3 +336,19 @@ def test_zero_latest_with_positive_reference_is_minus_one_hundred_percent() -> N
     assert change["pct_1bar"] == change["pct_period"] == -100.0
     assert change["pct_1bar_note"] is None
     assert change["pct_period_note"] is None
+
+
+@pytest.mark.parametrize("length", [25, 26, 33, 34, 35, 36])
+def test_macd_readiness_follows_complete_library_output(length: int) -> None:
+    prices = [10.0 + i * 0.2 + (i % 4) * 0.1 for i in range(length)]
+    expected = list(
+        MACD(fast_period=12, slow_period=26, signal_period=9, input_values=prices)
+    )[-1]
+    actual = compute_indicators(bar_series(prices))["trend"]["macd"]
+    if expected is None or expected.histogram is None:
+        assert actual is None
+    else:
+        assert actual is not None
+        assert actual["macd"] == round(expected.macd, 4)
+        assert actual["signal"] == round(expected.signal, 4)
+        assert actual["histogram"] == round(expected.histogram, 4)

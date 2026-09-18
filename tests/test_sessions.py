@@ -171,6 +171,21 @@ def test_session_windows_collects_and_sorts() -> None:
     assert w[3]["end"] == "2026-06-03T08:50:00+09:00"
 
 
+@pytest.mark.parametrize(
+    "session",
+    [
+        {},
+        {"startTime": "2026-09-16T09:30:00-04:00"},
+        {"endTime": "2026-09-16T16:00:00-04:00"},
+        [],
+        {"startTime": "2026-09-16T09:30:00-04:00", "endTime": None},
+    ],
+)
+def test_partial_session_is_not_treated_as_a_holiday(session: Any) -> None:
+    with pytest.raises(ValueError, match="Calendar"):
+        _session_windows({**_CAL, "today": {"regularMarket": session}})
+
+
 def test_session_windows_skips_nondict_and_missing() -> None:
     assert _session_windows(None) == []
     assert (

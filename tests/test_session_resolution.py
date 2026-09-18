@@ -255,7 +255,7 @@ async def test_both_mcp_adapters_preserve_shared_policy(
         assert summary["session_start"] is None
 
 
-@pytest.mark.parametrize("bad_end", [None, "invalid"])
+@pytest.mark.parametrize("bad_end", [None, "invalid", "partial-today"])
 async def test_mcp_refreshes_unusable_cached_calendar_once(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -266,7 +266,11 @@ async def test_mcp_refreshes_unusable_cached_calendar_once(
     now = datetime.fromisoformat("2026-09-16T12:00:00-04:00").timestamp()
     monkeypatch.setattr(a.time, "time", lambda: now)
     stored = {"today": {}}
-    if bad_end is not None:
+    if bad_end == "partial-today":
+        # Yesterday remains usable, but must not hide a corrupt present session.
+        stored = calendar()
+        stored["today"]["regularMarket"]["endTime"] = None
+    elif bad_end is not None:
         stored = {
             "today": {
                 "regularMarket": {
@@ -302,6 +306,8 @@ async def test_mcp_refreshes_unusable_cached_calendar_once(
                     assert not result.is_error
                     assert result.data["name"] == "regularMarket"
                     assert result.data["session_resolution"] == "calendar"
+                    assert result.data["bars_in_session"] == 2
+                    assert result.data["in_progress"] is True
         assert len(calls) == 1
         assert await cache.get_calendar("US", now=now) == calendar()
         assert cache._store is not None
@@ -328,7 +334,9 @@ async def test_failed_calendar_refresh_is_bounded_and_preserves_session_policy()
         )
 
     with closing(CandleCache()) as cache:
-        await cache.set_calendar("US", {"today": {}}, now=now)
+        partial = calendar()
+        del partial["today"]["regularMarket"]["endTime"]
+        await cache.set_calendar("US", partial, now=now)
         async with httpx.AsyncClient(
             base_url="https://api.test", transport=httpx.MockTransport(handler)
         ) as http:

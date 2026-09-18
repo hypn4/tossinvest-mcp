@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
+import json
+from typing import Any
+
+import httpx
+import pytest
+from fastmcp import Client
+
 from tossinvest_mcp.indicators import _trade_flow, summarize_microstructure
+from tossinvest_mcp.server import build_server
 
 
 def test_microstructure_orderbook_and_flow() -> None:
@@ -59,3 +67,74 @@ def test_invalid_optional_trades_do_not_change_the_valid_flow() -> None:
         {"timestamp": "2026-09-16T13:31:30Z", "price": "NaN", "volume": "1000"},
     ]
     assert _trade_flow([valid[0], *invalid, valid[1]]) == _trade_flow(valid)
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "name", "bad", "section"),
+    [
+        ("orderbook", "orderbook", None, "orderbook"),
+        ("orderbook", "orderbook", {"asks": None, "bids": []}, "orderbook"),
+        ("orderbook", "orderbook", {"asks": [None], "bids": []}, "orderbook"),
+        (
+            "orderbook",
+            "orderbook",
+            {"asks": [{"volume": "NaN"}], "bids": []},
+            "orderbook",
+        ),
+        (
+            "orderbook",
+            "orderbook",
+            {"asks": [], "bids": [{"volume": "-1"}]},
+            "orderbook",
+        ),
+        ("stocks", "stocks", [{"koreanMarketDetail": 1}], "kr_flags"),
+        ("stocks/005930/warnings", "warnings", [None], "warnings"),
+        ("prices", "prices", {}, "limit"),
+        ("price-limits", "price_limits", [], "limit"),
+        ("trades", "trades", [True], "trade_flow"),
+    ],
+)
+async def test_malformed_component_preserves_other_signals_and_recovers(
+    endpoint: str,
+    name: str,
+    bad: Any,
+    section: str,
+) -> None:
+    healthy: dict[str, Any] = {
+        "stocks/005930/warnings": [{"warningType": "INVESTMENT_RISK"}],
+        "stocks": [
+            {"symbol": "005930", "koreanMarketDetail": {"krxTradingSuspended": True}}
+        ],
+        "prices": [{"symbol": "005930", "lastPrice": "10"}],
+        "price-limits": {"upperLimitPrice": "13", "lowerLimitPrice": "7"},
+        "orderbook": {"asks": [{"volume": "2"}], "bids": [{"volume": "3"}]},
+        "trades": [],
+        "candles": {"candles": [], "nextBefore": None},
+    }
+    broken = True
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        key = request.url.path.removeprefix("/api/v1/")
+        assert key in healthy
+        return httpx.Response(
+            200, json={"result": bad if broken and key == endpoint else healthy[key]}
+        )
+
+    async with httpx.AsyncClient(
+        base_url="https://api.test", transport=httpx.MockTransport(handler)
+    ) as http:
+        async with Client(build_server(client=http)) as client:
+            result = await client.call_tool("get_market_signals", {"symbol": "005930"})
+            assert not result.is_error
+            assert result.data["unavailable"] == [name]
+            assert result.data[section] is None
+            if name != "warnings":
+                assert result.data["warnings"][0]["type"] == "INVESTMENT_RISK"
+            if name != "orderbook":
+                assert result.data["orderbook"]["bid_ask_ratio"] == 1.5
+            json.dumps(result.data, allow_nan=False)
+            broken = False
+            result = await client.call_tool("get_market_signals", {"symbol": "005930"})
+            assert not result.is_error
+            assert "unavailable" not in result.data
+            assert result.data["orderbook"]["bid_ask_ratio"] == 1.5

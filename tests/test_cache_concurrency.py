@@ -316,3 +316,51 @@ async def test_disk_write_failure_keeps_disk_baseline_and_uses_memory(
         assert await cache.snapshot("AAPL", "1m") == replacement
         with closing(_SqliteStore(path)) as disk:
             assert disk.load_candles("AAPL", "1m") == baseline
+
+
+async def test_deadline_includes_queue_and_expired_write_never_runs(
+    tmp_path: Path,
+) -> None:
+    baseline = [candle("2026-09-16T13:31:00Z")]
+    changed = [candle("2026-09-16T13:31:00Z", 20.0)]
+    with closing(CandleCache(db_path=str(tmp_path / "queue.db"))) as cache:
+        await seed_cache(cache, "AAPL", "1m", baseline)
+        cache._lock_timeout = 0.03
+        await cache._disk_lock.acquire()
+        pending = asyncio.create_task(cache.publish("AAPL", "1m", baseline, changed))
+        try:
+            # Keep the queue blocked past its own budget. The outer wait only bounds
+            # the red run; success does not depend on a tight timing threshold.
+            done, _ = await asyncio.wait({pending}, timeout=0.5)
+            assert pending in done, "The queue wait must consume the same deadline"
+            with pytest.raises(ToolError, match="잠금"):
+                await pending
+        finally:
+            if not pending.done():
+                pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+            cache._disk_lock.release()
+        assert cache._store is not None
+        assert cache._store.load_candles("AAPL", "1m") == baseline
+        assert cache._candles[("AAPL", "1m")] == baseline
+        await cache.publish("AAPL", "1m", baseline, changed)
+        assert await cache.snapshot("AAPL", "1m") == changed
+
+
+async def test_cancellation_while_queued_keeps_store_and_owner_lock(
+    tmp_path: Path,
+) -> None:
+    with closing(CandleCache(db_path=str(tmp_path / "cancel-queue.db"))) as cache:
+        await cache.open()
+        await cache._disk_lock.acquire()
+        pending = asyncio.create_task(cache.snapshot("AAPL", "1m"))
+        try:
+            await asyncio.sleep(0)
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+            assert cache._disk_lock.locked()
+            assert cache._store is not None
+        finally:
+            cache._disk_lock.release()
+        assert await cache.snapshot("AAPL", "1m") == []

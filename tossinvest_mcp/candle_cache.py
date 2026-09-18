@@ -261,16 +261,20 @@ class CandleCache:
         self._disk_lock = asyncio.Lock()
         self._lock_timeout = 5.0
 
-    async def _retry(self, operation: Callable[[], T]) -> T:
-        deadline = time.monotonic() + self._lock_timeout
+    async def _retry(self, operation: Callable[[], T], deadline: float) -> T:
+        loop = asyncio.get_running_loop()
         while True:
+            # Recheck after queueing/opening as well as after every busy retry.
+            # Never begin a new write after the shared waiting budget expires.
+            if loop.time() >= deadline:
+                raise TimeoutError("Timed out waiting for candle cache")
             try:
                 return operation()
             except sqlite3.OperationalError as exc:
                 code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
                 if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                     raise
-                remaining = deadline - time.monotonic()
+                remaining = deadline - loop.time()
                 if remaining <= 0:
                     raise TimeoutError("Timed out waiting for candle cache") from exc
                 await asyncio.sleep(min(0.01, remaining))
@@ -278,27 +282,37 @@ class CandleCache:
     async def _disk(self, operation: Callable[[_SqliteStore], T]) -> T | None:
         if self._db_path is None or self._disabled:
             return None
-        async with self._disk_lock:
-            if self._disabled:
-                return None
-            try:
-                if self._store is None:
-                    path = self._db_path
-                    self._store = await self._retry(
-                        lambda: _SqliteStore(path, self._retention_seconds)
-                    )
-                store = self._store
-                return await self._retry(lambda: operation(store))
-            except TimeoutError as exc:
-                # Keep the previous snapshot and persistence. Caller may retry.
-                raise ToolError(
-                    "캔들 캐시 잠금 대기 시간이 초과되었습니다. 다시 조회하세요."
-                ) from exc
-            except Exception as exc:
-                logger.warning("캔들 캐시 SQLite 비활성(인메모리 전환): %s", exc)
-                self.close()
-                self._disabled = True
-                return None
+        deadline = asyncio.get_running_loop().time() + self._lock_timeout
+        try:
+            # One budget includes the in-process queue, opening and busy retries.
+            # External cancellation propagates; only this timeout becomes ToolError.
+            async with asyncio.timeout_at(deadline):
+                async with self._disk_lock:
+                    if self._disabled:
+                        return None
+                    try:
+                        if self._store is None:
+                            path = self._db_path
+                            self._store = await self._retry(
+                                lambda: _SqliteStore(path, self._retention_seconds),
+                                deadline,
+                            )
+                        store = self._store
+                        return await self._retry(lambda: operation(store), deadline)
+                    except TimeoutError:
+                        raise
+                    except Exception as exc:
+                        # Only the operation holding the lock may disable the store.
+                        logger.warning(
+                            "캔들 캐시 SQLite 비활성(인메모리 전환): %s", exc
+                        )
+                        self.close()
+                        self._disabled = True
+                        return None
+        except TimeoutError as exc:
+            raise ToolError(
+                "캔들 캐시 잠금 대기 시간이 초과되었습니다. 다시 조회하세요."
+            ) from exc
 
     async def open(self) -> None:
         """Allocate persistence only during an explicit async startup/access."""

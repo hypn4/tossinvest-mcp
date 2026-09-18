@@ -138,12 +138,15 @@ def compute_indicators(candles: CandleInput) -> dict[str, Any]:
     stoch_v = _last_if(
         n > 17, lambda: Stoch(period=14, smoothing_period=3, input_values=ohlcv)
     )
-    macd_v = _last_if(
-        n > 35,
-        lambda: MACD(
-            fast_period=12, slow_period=26, signal_period=9, input_values=closes
-        ),
-    )
+    # The line becomes available before its signal/histogram. Read the current
+    # library result instead of a second, potentially inconsistent warmup formula.
+    macd_v = MACD(fast_period=12, slow_period=26, signal_period=9, input_values=closes)[
+        -1
+    ]
+    if macd_v is not None and any(
+        value is None for value in (macd_v.macd, macd_v.signal, macd_v.histogram)
+    ):
+        macd_v = None
     bb_v = _last_if(
         n >= 20, lambda: BB(period=20, std_dev_mult=2.0, input_values=closes)
     )

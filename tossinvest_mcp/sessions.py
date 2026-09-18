@@ -99,18 +99,23 @@ def _session_windows(calendar: Any) -> list[dict[str, str]]:
             continue
         for name in _US_SESSIONS:
             sess = info.get(name)
-            if isinstance(sess, dict) and sess.get("startTime") and sess.get("endTime"):
-                # Validate every complete interval, not just the one later selected.
-                # Otherwise a corrupt end can enter the cache and prevent recovery.
-                start = _parse_ts(sess["startTime"])
-                end = _parse_ts(sess["endTime"])
-                if end <= start:
-                    raise ValueError(
-                        "Calendar session end must be later than its start"
-                    )
-                out.append(
-                    {"name": name, "start": sess["startTime"], "end": sess["endTime"]}
+            if sess is None:
+                continue  # A missing/null session is a legitimate non-trading window.
+            if not isinstance(sess, dict) or not all(
+                isinstance(sess.get(key), str) and sess[key]
+                for key in ("startTime", "endTime")
+            ):
+                raise ValueError(
+                    "Calendar session must contain both startTime and endTime"
                 )
+            # A valid previous day must not hide a partially corrupt current day.
+            start = _parse_ts(sess["startTime"])
+            end = _parse_ts(sess["endTime"])
+            if end <= start:
+                raise ValueError("Calendar session end must be later than its start")
+            out.append(
+                {"name": name, "start": sess["startTime"], "end": sess["endTime"]}
+            )
     out.sort(key=lambda w: _parse_ts(w["start"]))
     return out
 

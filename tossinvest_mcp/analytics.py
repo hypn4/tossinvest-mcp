@@ -20,6 +20,7 @@ from tossinvest_mcp.candles import (
     Candle,
     CandleInput,
     _candle_key,
+    _f,
     _overlap_consistent,
     _snapshot_is_stale,
     parse_candles,
@@ -57,6 +58,41 @@ _INTRADAY_BARS = 1500
 
 
 _MAX_PAGES = 10
+
+
+def _validate_signal_payload(value: Any, name: str) -> None:
+    """Validate the containers consumed by the signal calculator, per endpoint.
+
+    This is not a second full OpenAPI schema. Keep malformed optional data inside
+    its own failure boundary instead of letting it break unrelated valid signals.
+    """
+
+    def records(rows: Any) -> list[dict[str, Any]]:
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ValueError(f"{name} must contain an array of objects")
+        return rows
+
+    if name == "candles":
+        return  # Already validated by the shared candle collector.
+    if name in ("price_limits", "orderbook"):
+        if not isinstance(value, dict):
+            raise ValueError(f"{name} must be an object")
+        if name == "orderbook":
+            for side in ("asks", "bids"):
+                for row in records(value.get(side)):
+                    volume = _f(row.get("volume"))
+                    if volume is None or volume < 0:
+                        raise ValueError(
+                            "Orderbook volume must be finite and nonnegative"
+                        )
+    else:
+        rows = records(value)
+        if name == "stocks" and any(
+            row.get("koreanMarketDetail") is not None
+            and not isinstance(row["koreanMarketDetail"], dict)
+            for row in rows
+        ):
+            raise ValueError("koreanMarketDetail must be an object or null")
 
 
 def _error_detail(resp: httpx.Response) -> str:
@@ -438,6 +474,13 @@ def register_analytics(
             if isinstance(value, Exception):
                 unavailable.append(name)
                 return default
+            if isinstance(value, BaseException):
+                raise value  # In particular, never turn cancellation into data.
+            try:
+                _validate_signal_payload(value, name)
+            except ValueError:
+                unavailable.append(name)
+                return default
             return value
 
         warnings = _ok(results[0], "warnings", [])
@@ -460,6 +503,18 @@ def register_analytics(
             volume_ctx=_volume_context(ctx),
         )
         if unavailable:
+            # Missing evidence is not an empty book, zero flow or absent risk.
+            fields = {
+                "warnings": "warnings",
+                "stocks": "kr_flags",
+                "prices": "limit",
+                "price_limits": "limit",
+                "orderbook": "orderbook",
+                "trades": "trade_flow",
+                "candles": "volume_surge",
+            }
+            for name in unavailable:
+                facts[fields[name]] = None
             facts["unavailable"] = unavailable
         return {"symbol": symbol, **facts}
 
