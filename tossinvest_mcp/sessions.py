@@ -100,6 +100,14 @@ def _session_windows(calendar: Any) -> list[dict[str, str]]:
         for name in _US_SESSIONS:
             sess = info.get(name)
             if isinstance(sess, dict) and sess.get("startTime") and sess.get("endTime"):
+                # Validate every complete interval, not just the one later selected.
+                # Otherwise a corrupt end can enter the cache and prevent recovery.
+                start = _parse_ts(sess["startTime"])
+                end = _parse_ts(sess["endTime"])
+                if end <= start:
+                    raise ValueError(
+                        "Calendar session end must be later than its start"
+                    )
                 out.append(
                     {"name": name, "start": sess["startTime"], "end": sess["endTime"]}
                 )

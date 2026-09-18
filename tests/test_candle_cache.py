@@ -647,3 +647,50 @@ async def test_duplicate_live_timestamp_is_never_persisted() -> None:
         result = await _fetch_candles(client, "AAPL", "1m", 10, cache)
     assert result == [bar(32), latest]
     assert await cache.snapshot("AAPL", "1m") == [bar(32)]
+
+
+@pytest.mark.parametrize("fetched_at", [None, "broken", float("inf")])
+async def test_corrupt_calendar_clock_does_not_poison_memory(
+    tmp_path: Path,
+    fetched_at: Any,
+) -> None:
+    import sqlite3
+
+    path = str(tmp_path / "calendar-clock.db")
+    with closing(CandleCache(db_path=path)) as cache:
+        await cache.open()
+        assert cache._store is not None
+        connection = cache._store._conn
+        with connection:
+            connection.execute(
+                "INSERT INTO calendar VALUES(?,?,?)",
+                ("US", '{"today": {}}', fetched_at),
+            )
+        assert await cache.get_calendar("US", now=1000.0) is None
+        assert cache._store is None
+        assert "US" not in cache._calendar
+        # Keep corrupt persistence intact; a fresh in-memory result must still work.
+        with closing(sqlite3.connect(path)) as disk:
+            assert disk.execute("SELECT fetched_at FROM calendar").fetchone() == (
+                fetched_at,
+            )
+        await cache.set_calendar("US", {"today": {}}, now=1000.0)
+        assert await cache.get_calendar("US", now=1050.0) == {"today": {}}
+
+
+@pytest.mark.parametrize(
+    ("payload", "now"), [({"today": {}}, float("nan")), ([], 1000.0)]
+)
+async def test_invalid_calendar_write_preserves_previous_entry(
+    tmp_path: Path,
+    payload: Any,
+    now: float,
+) -> None:
+    baseline = {"today": {"existing": True}}
+    with closing(CandleCache(db_path=str(tmp_path / "calendar-write.db"))) as cache:
+        await cache.set_calendar("US", baseline, now=900.0)
+        assert cache._store is not None
+        with pytest.raises(ValueError, match="Calendar"):
+            await cache.set_calendar("US", payload, now=now)
+        assert cache._calendar["US"] == (baseline, 900.0)
+        assert cache._store.load_calendar("US") == (baseline, 900.0)

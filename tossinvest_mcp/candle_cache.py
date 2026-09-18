@@ -37,6 +37,16 @@ CREATE TABLE {table}(
 """
 
 
+def _calendar_record(payload: Any, fetched_at: Any) -> tuple[dict[str, Any], float]:
+    """Validate cache metadata before TTL arithmetic or any persistent mutation."""
+    if not isinstance(payload, dict):
+        raise ValueError("Calendar payload must be an object")
+    timestamp = _f(fetched_at) if isinstance(fetched_at, (int, float)) else None
+    if timestamp is None:
+        raise ValueError("Calendar fetched_at must be a finite number")
+    return payload, timestamp
+
+
 class _SqliteStore:
     """닫힌 봉/캘린더의 SQLite 영속 저장소(stdlib sqlite3, 의존성 0).
 
@@ -195,9 +205,10 @@ class _SqliteStore:
         row = cur.fetchone()
         if row is None:
             return None
-        return json.loads(row[0]), row[1]
+        return _calendar_record(json.loads(row[0]), row[1])
 
     def save_calendar(self, market: str, payload: Any, now: float) -> None:
+        payload, now = _calendar_record(payload, now)
         with self._conn:
             self._conn.execute(
                 "INSERT INTO calendar(market,payload,fetched_at) VALUES(?,?,?) "
@@ -346,6 +357,8 @@ class CandleCache:
         )
 
     async def set_calendar(self, market: str, payload: Any, now: float) -> None:
+        # Invalid caller data must not be mistaken for a disk error/fallback.
+        payload, now = _calendar_record(payload, now)
         await self._disk(lambda store: store.save_calendar(market, payload, now))
         self._calendar[market] = (payload, now)
 

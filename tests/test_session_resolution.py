@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -252,3 +253,96 @@ async def test_both_mcp_adapters_preserve_shared_policy(
     assert summary["bars_in_session"] == count
     if count == 0:
         assert summary["session_start"] is None
+
+
+@pytest.mark.parametrize("bad_end", [None, "invalid"])
+async def test_mcp_refreshes_unusable_cached_calendar_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    bad_end: str | None,
+) -> None:
+    from contextlib import closing
+
+    now = datetime.fromisoformat("2026-09-16T12:00:00-04:00").timestamp()
+    monkeypatch.setattr(a.time, "time", lambda: now)
+    stored = {"today": {}}
+    if bad_end is not None:
+        stored = {
+            "today": {
+                "regularMarket": {
+                    "startTime": "2026-09-16T09:30:00-04:00",
+                    "endTime": bad_end,
+                }
+            }
+        }
+    calls: list[str] = []
+    latest = [raw(candle(f"2026-09-16T{at}:00-04:00")) for at in ("11:59", "12:00")]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/market-calendar/US":
+            calls.append(request.url.path)
+            return httpx.Response(200, json={"result": calendar()})
+        assert request.url.path == "/api/v1/candles"
+        return httpx.Response(
+            200, json={"result": {"candles": latest, "nextBefore": None}}
+        )
+
+    with closing(CandleCache(db_path=str(tmp_path / "calendar.db"))) as cache:
+        await cache.set_calendar("US", stored, now=now)
+        async with httpx.AsyncClient(
+            base_url="https://api.test", transport=httpx.MockTransport(handler)
+        ) as http:
+            mcp = FastMCP("calendar-recovery")
+            a.register_analytics(mcp, http, cache=cache)
+            async with Client(mcp) as client:
+                for _ in range(2):
+                    result = await client.call_tool(
+                        "intraday_vwap", {"symbol": "AAPL", "session": "regular"}
+                    )
+                    assert not result.is_error
+                    assert result.data["name"] == "regularMarket"
+                    assert result.data["session_resolution"] == "calendar"
+        assert len(calls) == 1
+        assert await cache.get_calendar("US", now=now) == calendar()
+        assert cache._store is not None
+        assert cache._store.load_calendar("US") == (calendar(), now)
+
+
+async def test_failed_calendar_refresh_is_bounded_and_preserves_session_policy() -> (
+    None
+):
+    from contextlib import closing
+
+    now = datetime.fromisoformat("2026-09-16T12:00:00-04:00").timestamp()
+    calls = 0
+    healthy = False
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        assert request.url.path == "/api/v1/market-calendar/US"
+        return (
+            httpx.Response(200, json={"result": calendar()})
+            if healthy
+            else httpx.Response(503)
+        )
+
+    with closing(CandleCache()) as cache:
+        await cache.set_calendar("US", {"today": {}}, now=now)
+        async with httpx.AsyncClient(
+            base_url="https://api.test", transport=httpx.MockTransport(handler)
+        ) as http:
+            bars = [candle("2026-09-16T12:00:00-04:00")]
+            with pytest.raises(ToolError, match="세션"):
+                await a._session_anchor(http, "AAPL", bars, "regular", cache, now=now)
+            assert calls == 1
+            assert await a._session_anchor(
+                http, "AAPL", bars, "auto", cache, now=now
+            ) == (None, None, None, None)
+            assert calls == 2
+            healthy = True
+            resolved = await a._session_anchor(
+                http, "AAPL", bars, "regular", cache, now=now
+            )
+            assert resolved[2] == "regularMarket"
+            assert calls == 3

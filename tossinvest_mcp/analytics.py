@@ -251,10 +251,16 @@ async def _session_anchor(
     wall_clock = datetime.fromtimestamp(now, timezone.utc)
     try:
         cal = await cache.get_calendar("US", now) if cache is not None else None
-        fetched = cal is None
+        try:
+            windows = _session_windows(cal)
+        except ValueError:
+            windows = []
+        # Invalid cached windows are not evidence that the upstream is unavailable.
+        # Refresh once; malformed/failed fresh data follows the normal error policy.
+        fetched = not windows
         if fetched:
             cal = await _result(client, "/api/v1/market-calendar/US", {})
-        windows = _session_windows(cal)
+            windows = _session_windows(cal)
         # 분봉은 종료 시각 표기다. 명시 세션은 봉이 전혀 없어도 실제 현재 시각으로 선택한다.
         reference = (
             _minute_start(candles[-1]["timestamp"])

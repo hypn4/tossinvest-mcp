@@ -415,3 +415,19 @@ def test_sparse_minute_gaps_do_not_use_overnight_as_sampling_interval(
 def test_sparse_zero_or_one_bar_unchanged(count: int) -> None:
     candles = [bar("2026-09-16T09:01:00+09:00")][:count]
     assert sessions._session_bars(candles) == candles
+
+
+@pytest.mark.parametrize(
+    "end", ["invalid", "2026-09-16T09:30:00-04:00", "2026-09-16T09:29:00-04:00"]
+)
+def test_session_windows_validate_both_ends_before_caching(end: str) -> None:
+    payload = {
+        "today": {
+            "regularMarket": {
+                "startTime": "2026-09-16T09:30:00-04:00",
+                "endTime": end,
+            }
+        }
+    }
+    with pytest.raises(ValueError):
+        _session_windows(payload)
