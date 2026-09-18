@@ -81,14 +81,14 @@ async def test_invalid_cache_write_never_mutates_memory_or_sqlite(
 
 
 @pytest.mark.parametrize("invalid", [float("inf"), float("nan")])
-async def test_legacy_invalid_sqlite_is_not_used_for_analysis(
+async def test_corrupt_sqlite_values_are_not_used_for_analysis(
     tmp_path: Path, invalid: float
 ) -> None:
-    path = str(tmp_path / "legacy.db")
+    path = str(tmp_path / "corrupt.db")
     baseline = bars([10.0, 11.0])
-    with closing(candle_cache.CandleCache(db_path=path)) as old:
-        (await seed_cache(old, "AAPL", "1m", baseline))
-    # Simulate an entry written by the old parser. SQLite stores float NaN as NULL.
+    with closing(candle_cache.CandleCache(db_path=path)) as original:
+        (await seed_cache(original, "AAPL", "1m", baseline))
+    # Corrupt a current-schema entry. SQLite stores float NaN as NULL.
     with closing(sqlite3.connect(path)) as connection:
         connection.execute("UPDATE candles SET close=?", (invalid,))
         connection.commit()

@@ -28,7 +28,7 @@ _CANDLE_RETENTION = 7 * 86400.0
 
 
 _CANDLE_SCHEMA = """
-CREATE TABLE {table}(
+CREATE TABLE IF NOT EXISTS candles(
   symbol TEXT NOT NULL, interval TEXT NOT NULL, instant TEXT NOT NULL,
   timestamp TEXT NOT NULL, open REAL, high REAL, low REAL, close REAL,
   volume REAL, fetched_at REAL,
@@ -64,61 +64,34 @@ class _SqliteStore:
             self._conn.execute("PRAGMA busy_timeout=0")
             self._initialize_schema()
         except BaseException:
-            self._conn.close()  # also release locks if schema migration is interrupted
+            self._conn.close()  # also release locks if initialization is interrupted
             raise
         self._retention = retention_seconds
 
     def _initialize_schema(self) -> None:
-        """Atomically migrate legacy source-string keys, keeping local-date labels.
-
-        Validation, alias reconciliation and the table swap share one transaction.
-        A malformed entry or interrupt rolls back the entire migration. Stop old
-        server versions before sharing the upgraded database with new processes.
-        """
+        """Create or validate only the current schema; never convert existing data."""
         with self._conn:
             self._conn.execute("BEGIN IMMEDIATE")
+            self._conn.execute(_CANDLE_SCHEMA)
             columns = {
                 row[1] for row in self._conn.execute("PRAGMA table_info(candles)")
             }
-            if not columns:
-                self._conn.execute(_CANDLE_SCHEMA.format(table="candles"))
-            elif "instant" not in columns:
-                rows = self._conn.execute(
-                    "SELECT symbol, interval, timestamp, open, high, low, close, volume, fetched_at "
-                    "FROM candles ORDER BY fetched_at, timestamp"
-                ).fetchall()
-                migrated: dict[tuple[str, str, str], tuple[Any, ...]] = {}
-                for symbol, interval, timestamp, o, h, low, c, volume, fetched in rows:
-                    candle = {
-                        "timestamp": timestamp,
-                        "open": o,
-                        "high": h,
-                        "low": low,
-                        "close": c,
-                        "volume": volume,
-                    }
-                    _normalize_candles([candle])
-                    if _f(fetched) is None:
-                        raise ValueError("Legacy candle fetched_at must be finite")
-                    key = (symbol, interval, _candle_key(candle))
-                    record = (*key, timestamp, o, h, low, c, volume, fetched)
-                    previous = migrated.get(key)
-                    if (
-                        previous is not None
-                        and previous[-1] == fetched
-                        and previous[4:9] != record[4:9]
-                    ):
-                        raise ValueError(
-                            "Conflicting legacy candle aliases have no newer observation"
-                        )
-                    migrated[key] = record
-                self._conn.execute(_CANDLE_SCHEMA.format(table="candles_migrating"))
-                self._conn.executemany(
-                    "INSERT INTO candles_migrating VALUES(?,?,?,?,?,?,?,?,?,?)",
-                    migrated.values(),
+            if columns != {
+                "symbol",
+                "interval",
+                "instant",
+                "timestamp",
+                "open",
+                "high",
+                "low",
+                "close",
+                "volume",
+                "fetched_at",
+            }:
+                raise ValueError(
+                    "Unsupported candle cache schema; use a new TOSS_CACHE_DB_PATH. "
+                    "The existing database is not converted or deleted."
                 )
-                self._conn.execute("DROP TABLE candles")
-                self._conn.execute("ALTER TABLE candles_migrating RENAME TO candles")
             self._conn.execute(
                 "CREATE TABLE IF NOT EXISTS calendar("
                 "market TEXT PRIMARY KEY, payload TEXT, fetched_at REAL)"

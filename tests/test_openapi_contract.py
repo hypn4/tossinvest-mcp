@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import httpx2
 import pytest
@@ -127,10 +127,9 @@ def test_nullable_normalization_ignores_example_data_and_is_idempotent(
     assert load_spec(path) == loaded
 
 
-@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
-async def test_mcp_conditional_list_and_detail_preserve_null_and_validate_objects(
-    mode: Literal["2026-07-28", "legacy"],
-) -> None:
+async def test_mcp_conditional_list_and_detail_preserve_null_and_validate_objects() -> (
+    None
+):
     # Synthetic orders only; the transport refuses every non-GET request.
     detail: dict[str, Any] = {
         "conditionalOrderId": "test-only-id",
@@ -164,7 +163,7 @@ async def test_mcp_conditional_list_and_detail_preserve_null_and_validate_object
         httpx2.AsyncClient(
             base_url=BASE, transport=httpx2.MockTransport(handler)
         ) as http,
-        Client(build_server(client=http), mode=mode) as client,
+        Client(build_server(client=http), mode="2026-07-28") as client,
     ):
         calls = (
             (

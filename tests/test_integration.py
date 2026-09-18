@@ -6,7 +6,7 @@ failed MCP result in a successful-request integration test.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any
 
 import httpx2
 import pytest
@@ -16,10 +16,8 @@ from tests.factories import settings
 from tossinvest_mcp.server import build_server, load_spec
 
 
-@pytest.mark.parametrize("mode", ["2026-07-28", "legacy"])
 async def test_owned_client_auth_account_defaults_overrides_and_restart(
     monkeypatch: pytest.MonkeyPatch,
-    mode: Literal["2026-07-28", "legacy"],
 ) -> None:
     requests: list[tuple[str, dict[str, str], dict[str, str]]] = []
     tokens: list[str] = []
@@ -66,7 +64,7 @@ async def test_owned_client_auth_account_defaults_overrides_and_restart(
     mcp = build_server(settings(default_account_seq=42))
     assert not transports  # Assembly must not allocate a network client.
     for _ in range(2):
-        async with Client(mcp, mode=mode) as client:
+        async with Client(mcp, mode="2026-07-28") as client:
             assert not (
                 await client.call_tool("getPrices", {"symbols": "005930"})
             ).is_error

@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import sys
 
+from fastmcp import settings as fastmcp_settings
+
 from tossinvest_mcp.config import Settings
 from tossinvest_mcp.server import build_server
 
@@ -29,6 +31,8 @@ def _configure_logging(level: str) -> None:
 
 
 def main() -> None:
+    # This CLI supports only native SDK field names; do not enable old aliases.
+    fastmcp_settings.mcp_camelcase_compat = False
     settings = Settings()  # type: ignore[call-arg]  # .env/환경변수에서 로드
     _configure_logging(settings.log_level)
     build_server(settings).run()

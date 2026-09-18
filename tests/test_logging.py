@@ -27,3 +27,25 @@ def test_does_not_enable_root_debug() -> None:
     pkg = logging.getLogger("tossinvest_mcp")
     assert pkg.level == logging.DEBUG
     assert pkg.propagate is False  # root(stdout 가능)/httpx2 로 새지 않음
+
+
+def test_cli_disables_python_field_compatibility(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fastmcp
+
+    from tests.factories import settings
+    from tossinvest_mcp import __main__ as entrypoint
+
+    observed: list[bool] = []
+
+    class Server:
+        def run(self) -> None:
+            observed.append(fastmcp.settings.mcp_camelcase_compat)
+
+    monkeypatch.setattr(fastmcp.settings, "mcp_camelcase_compat", True)
+    monkeypatch.setattr(entrypoint, "Settings", settings)
+    monkeypatch.setattr(entrypoint, "build_server", lambda config: Server())
+    monkeypatch.setattr(entrypoint, "_configure_logging", lambda level: None)
+    entrypoint.main()
+    assert observed == [False]

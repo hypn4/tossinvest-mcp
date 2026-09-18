@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,7 @@ import pytest
 from tests.factories import candle as make_candle
 from tests.factories import raw, seed_cache, seed_store
 from tossinvest_mcp.analytics import _fetch_candles
-from tossinvest_mcp.candle_cache import CandleCache
+from tossinvest_mcp.candle_cache import CandleCache, _SqliteStore
 from tossinvest_mcp.candles import _overlap_consistent
 
 
@@ -696,3 +697,75 @@ async def test_invalid_calendar_write_preserves_previous_entry(
             await cache.set_calendar("US", payload, now=now)
         assert cache._calendar["US"] == (baseline, 900.0)
         assert cache._store.load_calendar("US") == (baseline, 900.0)
+
+
+async def test_unsupported_cache_schema_is_rejected_without_conversion(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "unsupported.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(
+            "CREATE TABLE candles(symbol TEXT, interval TEXT, timestamp TEXT, "
+            "open REAL, high REAL, low REAL, close REAL, volume REAL, fetched_at REAL, "
+            "PRIMARY KEY(symbol, interval, timestamp))"
+        )
+        db.execute(
+            "INSERT INTO candles VALUES(?,?,?,?,?,?,?,?,?)",
+            ("AAPL", "1m", "2026-09-16T13:31:00Z", 10, 10, 10, 10, 1, 1),
+        )
+        original = tuple(db.iterdump())
+    with (
+        pytest.raises(ValueError, match="Unsupported candle cache schema"),
+        closing(_SqliteStore(str(path))),
+    ):
+        pass
+    with closing(CandleCache(db_path=str(path))) as cache:
+        await cache.open()
+        assert cache._disabled and cache._store is None
+        assert await cache.snapshot("AAPL", "1m") == []
+        fresh = [_bar("2026-09-16T13:32:00Z")]
+        await cache.publish("AAPL", "1m", [], fresh)
+        assert await cache.snapshot("AAPL", "1m") == fresh
+    with closing(sqlite3.connect(path)) as db:
+        assert tuple(db.iterdump()) == original
+
+
+@pytest.mark.parametrize("failure", [sqlite3.OperationalError, KeyboardInterrupt])
+def test_current_schema_initialization_rolls_back_and_closes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: type[BaseException],
+) -> None:
+    import tossinvest_mcp.candle_cache as module
+
+    path = tmp_path / "interrupted-init.db"
+    connect = sqlite3.connect
+    connections: list[sqlite3.Connection] = []
+
+    class InterruptedConnection(sqlite3.Connection):
+        def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+            result = super().execute(sql, parameters)
+            if sql.startswith("CREATE TABLE IF NOT EXISTS calendar"):
+                raise failure("interrupted schema initialization")
+            return result
+
+    def interrupted_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        connection = connect(*args, factory=InterruptedConnection, **kwargs)
+        connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(module.sqlite3, "connect", interrupted_connect)
+    with pytest.raises(failure, match="interrupted schema initialization"):
+        module._SqliteStore(str(path))
+    assert len(connections) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        connections[0].execute("SELECT 1")
+    with closing(connect(path)) as db:
+        assert (
+            db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            == []
+        )
+    # A new startup must work after failed creation, without a conversion path.
+    monkeypatch.setattr(module.sqlite3, "connect", connect)
+    with closing(module._SqliteStore(str(path))) as store:
+        assert store.load_candles("AAPL", "1m") == []

@@ -23,30 +23,6 @@ def bar(timestamp: Any, price: float = 10.0) -> dict[str, Any]:
     return make_candle(timestamp, price, 1.0)
 
 
-def legacy_db(path: Path, rows: list[tuple[dict[str, Any], float]]) -> None:
-    with closing(sqlite3.connect(path)) as db, db:
-        db.execute(
-            "CREATE TABLE candles(symbol TEXT, interval TEXT, timestamp TEXT, "
-            "open REAL, high REAL, low REAL, close REAL, volume REAL, fetched_at REAL, "
-            "PRIMARY KEY(symbol, interval, timestamp))"
-        )
-        for candle, fetched in rows:
-            db.execute(
-                "INSERT INTO candles VALUES(?,?,?,?,?,?,?,?,?)",
-                (
-                    "AAPL",
-                    "1m",
-                    candle["timestamp"],
-                    candle["open"],
-                    candle["high"],
-                    candle["low"],
-                    candle["close"],
-                    candle["volume"],
-                    fetched,
-                ),
-            )
-
-
 def test_mixed_offsets_are_ordered_by_instant_not_source_text() -> None:
     early = bar("2026-09-16T13:31:00Z", 10.0)
     late = bar("2026-09-16T09:32:00-04:00", 20.0)
@@ -163,38 +139,6 @@ async def test_sqlite_keys_use_utc_but_keep_source_date_and_corrected_value(
         ]
 
 
-def test_legacy_cache_migration_uses_newest_fetched_alias_and_is_idempotent(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "legacy.db"
-    old = bar("2026-09-16T13:31:00Z", 10.0)
-    corrected = bar("2026-09-16T09:31:00-04:00", 12.0)
-    legacy_db(path, [(corrected, 20.0), (old, 10.0)])
-    for _ in range(2):
-        with closing(candle_cache._SqliteStore(str(path))) as store:
-            assert store.load_candles("AAPL", "1m") == [corrected]
-    with closing(sqlite3.connect(path)) as db:
-        assert db.execute("SELECT instant, timestamp FROM candles").fetchall() == [
-            ("2026-09-16T13:31:00.000000Z", corrected["timestamp"]),
-        ]
-
-
-@pytest.mark.parametrize("invalid", [None, "0not-a-date", "2026-09-16T13:31:00"])
-async def test_invalid_legacy_migration_leaves_old_table_unchanged(
-    tmp_path: Path, invalid: Any
-) -> None:
-    path = tmp_path / "legacy.db"
-    legacy_db(path, [(bar(invalid), 1.0)])
-    with closing(candle_cache.CandleCache(db_path=str(path))) as cache:
-        await cache.open()
-        assert cache._store is None
-    with closing(sqlite3.connect(path)) as db:
-        assert "instant" not in {
-            row[1] for row in db.execute("PRAGMA table_info(candles)")
-        }
-        assert db.execute("SELECT timestamp FROM candles").fetchall() == [(invalid,)]
-
-
 @pytest.mark.parametrize("tool_name", ["analyze_indicators", "intraday_vwap"])
 async def test_mcp_timestamp_error_preserves_cache_and_recovers(
     tmp_path: Path, tool_name: str
@@ -241,67 +185,6 @@ async def test_mcp_timestamp_error_preserves_cache_and_recovers(
         assert (await cache.snapshot("005930", "1m")) == [
             early
         ]  # only the older closed bar
-
-
-@pytest.mark.parametrize("interrupt_after_swap", [False, True])
-def test_migration_failure_or_interrupt_rolls_back_schema_and_data(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupt_after_swap: bool
-) -> None:
-    path = tmp_path / "rollback.db"
-    original = bar("2026-09-16T13:31:00Z")
-    legacy_db(path, [(original, 1.0)])
-    connect = sqlite3.connect
-
-    class InterruptedConnection(sqlite3.Connection):
-        def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
-            result = super().execute(sql, parameters)
-            if interrupt_after_swap and sql.startswith("ALTER TABLE candles_migrating"):
-                raise KeyboardInterrupt("interrupted after table swap")
-            if not interrupt_after_swap and sql.startswith("DROP TABLE candles"):
-                raise sqlite3.OperationalError("simulated migration failure")
-            return result
-
-    monkeypatch.setattr(
-        candle_cache.sqlite3,
-        "connect",
-        lambda *args, **kwargs: connect(*args, factory=InterruptedConnection, **kwargs),
-    )
-    expected = KeyboardInterrupt if interrupt_after_swap else sqlite3.OperationalError
-    with pytest.raises(expected):
-        candle_cache._SqliteStore(str(path))
-    with closing(connect(path)) as db:
-        assert "instant" not in {
-            row[1] for row in db.execute("PRAGMA table_info(candles)")
-        }
-        assert db.execute("SELECT timestamp, close FROM candles").fetchall() == [
-            (original["timestamp"], 10.0)
-        ]
-        assert (
-            db.execute(
-                "SELECT name FROM sqlite_master WHERE name='candles_migrating'"
-            ).fetchall()
-            == []
-        )
-
-
-def test_legacy_conflicting_aliases_without_a_newer_observation_fail_closed(
-    tmp_path: Path,
-) -> None:
-    path = tmp_path / "ambiguous.db"
-    legacy_db(
-        path,
-        [
-            (bar("2026-09-16T13:31:00Z", 10.0), 1.0),
-            (bar("2026-09-16T09:31:00-04:00", 12.0), 1.0),
-        ],
-    )
-    with pytest.raises(ValueError, match="Conflicting"):
-        candle_cache._SqliteStore(str(path))
-    with closing(sqlite3.connect(path)) as db:
-        assert db.execute("SELECT count(*) FROM candles").fetchone() == (2,)
-        assert "instant" not in {
-            row[1] for row in db.execute("PRAGMA table_info(candles)")
-        }
 
 
 async def test_stored_key_cannot_disagree_with_source_timestamp(tmp_path: Path) -> None:

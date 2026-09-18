@@ -246,8 +246,8 @@ def test_resolve_session_explicit_missing_returns_none() -> None:
     assert chosen is None
 
 
-def test_resolve_session_regular_anchor_matches_legacy() -> None:
-    # 구 _pick_session_start 대체: ref 가 전일 정규장 안 → 전일 정규장 시작
+def test_resolve_session_regular_anchor_uses_containing_window() -> None:
+    # ref가 전일 정규장 안에 있으므로 그 구간의 시작을 선택합니다.
     chosen, _ = _resolve_session(
         _session_windows(_CAL), "2026-06-03T03:50:00+09:00", "regular"
     )
@@ -379,8 +379,8 @@ def test_select_session_blend_fix_excludes_prev_regular() -> None:
     assert ctx["session_high"] == 13.0  # 88(전일 정규장) 아님
 
 
-def test_select_session_end_none_keeps_legacy_behavior() -> None:
-    # session_end 미지정 → 현행(상한 없음) 동작 유지(후방호환)
+def test_select_session_without_end_has_no_upper_bound() -> None:
+    # 종료 시각을 지정하지 않은 현재 API 계약은 상한이 없는 구간입니다.
     reg = [
         {
             "timestamp": f"2026-06-02T23:0{i}:00+09:00",
