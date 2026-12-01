@@ -54,12 +54,12 @@ async def test_owned_server_can_restart_and_call_http_tools(
 
     def build(config: Settings) -> httpx2.AsyncClient:
         def handle(request: httpx2.Request) -> httpx2.Response:
-            headers.append(request.headers.get("X-Tossinvest-Account"))
+            headers.append(request.headers.get("X-Test-Client-Revision"))
             return httpx2.Response(200, json={"result": []})
 
         client = httpx2.AsyncClient(
             base_url="https://api.test",
-            headers={"X-Tossinvest-Account": str(7 + len(clients))},
+            headers={"X-Test-Client-Revision": str(7 + len(clients))},
             transport=httpx2.MockTransport(handle),
         )
         clients.append(client)

@@ -25,8 +25,8 @@ class LifespanTransport(httpx2.AsyncBaseTransport):
         client = self._client
         if client is None:
             raise RuntimeError("HTTP tools require an active server lifespan")
-        # send() does not merge defaults onto an already-built Request. Retain
-        # account/header overrides while inheriting this lifespan's client defaults.
+        # send() does not merge defaults onto an already-built Request.
+        # Keep request-specific headers while inheriting the client's defaults.
         headers = httpx2.Headers(client.headers)
         headers.update(request.headers)
         request.headers = headers

@@ -29,8 +29,8 @@ class Settings(BaseSettings):
     )
     default_account_seq: int | None = Field(
         default=None,
-        description="기본 계좌 accountSeq. 계좌/자산/주문 API 요청 시 전역 기본값으로 주입된다. "
-        "툴 호출 시 accountSeq 인자로 개별 override 가능.",
+        description="기본 계좌 accountSeq. 계좌 헤더가 필요한 도구에만 기본값으로 사용한다. "
+        "툴 호출 시 X-Tossinvest-Account 인자로 개별 지정할 수 있습니다.",
     )
 
     # --- 운영/안전 토글 ---

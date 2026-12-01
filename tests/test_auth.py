@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import httpx2
+import pytest
 
 from tossinvest_mcp.auth import ClientCredentialsAuth
+from tossinvest_mcp.retry import RetryTransport
 
 TOKEN_URL = "https://api.test/oauth2/token"
 
@@ -223,3 +225,82 @@ async def test_concurrent_401_single_flight() -> None:
     assert all(r.status_code == 200 for r in results)
     # 최초 발급 1 + 401 재발급 1 = 2 (요청 수와 무관)
     assert len(token_calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "description"),
+    [
+        (400, "invalid_request", "OAuth 2.0 Parameter: client_secret"),
+        (401, "invalid_client", "Client authentication failed."),
+        (403, "access_denied", "IP address not allowed"),
+    ],
+)
+async def test_token_http_error_preserves_safe_oauth_details_without_retry(
+    status: int, code: str, description: str
+) -> None:
+    client_id = "private-client-id"
+    secret = "private-client-secret+/"
+    paths: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        paths.append(request.url.path)
+        return httpx2.Response(
+            status,
+            json={
+                "error": code,
+                "error_description": (
+                    f"{description} {client_id} {secret} private-client-secret%2B%2F"
+                ),
+                "access_token": "unexpected-token-field",
+            },
+        )
+
+    auth = ClientCredentialsAuth(
+        token_url=TOKEN_URL,
+        client_id=client_id,
+        client_secret=secret,
+        transport=RetryTransport(httpx2.MockTransport(handler), max_retries=2),
+    )
+    async with httpx2.AsyncClient(
+        base_url="https://api.test", auth=auth, transport=httpx2.MockTransport(handler)
+    ) as client:
+        with pytest.raises(httpx2.HTTPStatusError) as caught:
+            await client.get("/api/v1/holdings")
+
+    assert paths == ["/oauth2/token"]
+    assert caught.value.response.status_code == status
+    detail = str(caught.value)
+    assert str(status) in detail
+    assert code in detail
+    assert description in detail
+    assert client_id not in detail
+    assert "private-client-secret" not in detail
+    assert "unexpected-token-field" not in detail
+
+
+@pytest.mark.parametrize(
+    "body", [b"<html>untrusted-body</html>", b'{"error":"\xff"}', b'["untrusted-body"]']
+)
+async def test_unparseable_token_error_retains_status_without_raw_response(
+    body: bytes,
+) -> None:
+    def handler(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(502, content=body)
+
+    auth = ClientCredentialsAuth(
+        token_url=f"{TOKEN_URL}?opaque=private-query-value",
+        client_id="test-id",
+        client_secret="test-secret",
+        transport=httpx2.MockTransport(handler),
+    )
+    async with httpx2.AsyncClient(
+        base_url="https://api.test", auth=auth, transport=httpx2.MockTransport(handler)
+    ) as client:
+        with pytest.raises(httpx2.HTTPStatusError) as caught:
+            await client.get("/api/v1/holdings")
+
+    assert caught.value.response.status_code == 502
+    detail = str(caught.value)
+    assert "502" in detail
+    assert "untrusted-body" not in detail
+    assert "private-query-value" not in detail

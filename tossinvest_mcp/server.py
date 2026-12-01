@@ -1,7 +1,7 @@
 """핀(pin)된 OpenAPI 스펙으로부터 FastMCP 서버를 조립한다.
 
 `spec/openapi.json` 한 개가 문서이자 툴 생성 엔진이다.
-`FastMCP.from_openapi()` 의 기본 매핑(모든 라우트 -> Tool)을 사용하되,
+`OpenAPIProvider`의 기본 매핑(모든 라우트 -> Tool)을 사용하되,
 `/oauth2/token` 은 인증 계층(ClientCredentialsAuth)이 담당하므로 툴에서 제외한다.
 """
 
@@ -16,16 +16,19 @@ from typing import TYPE_CHECKING, Any
 
 import httpx2
 from fastmcp import FastMCP
-from fastmcp.server.providers.openapi import MCPType, RouteMap
+from fastmcp.server.providers.openapi import MCPType, OpenAPIProvider, RouteMap
 from fastmcp.tools import Tool
 from mcp.types import ToolAnnotations
 
 from tossinvest_mcp.analytics import register_analytics
+from tossinvest_mcp.api_errors import UpstreamDiagnosticsMiddleware
 from tossinvest_mcp.candle_cache import CandleCache
 from tossinvest_mcp.client import build_client
 from tossinvest_mcp.config import Settings
 from tossinvest_mcp.lifecycle import LifespanTransport
 from tossinvest_mcp.prompts import register_prompts
+from tossinvest_mcp.rest_inputs import ACCOUNT_HEADER, RestInputs
+from tossinvest_mcp.schema_contracts import adapt_tool_schema
 
 if TYPE_CHECKING:
     from fastmcp.utilities.openapi.models import HTTPRoute
@@ -149,8 +152,7 @@ def load_spec(path: Path | None = None) -> dict[str, Any]:
     """pin 된 원본은 보존하고 런타임 계좌 헤더·null 허용 표현을 보정한다.
 
     `X-Tossinvest-Account`(components.parameters.AccountSeq)에 대해:
-    1. `required=False` 로 완화 -> 전역 기본값(클라이언트 헤더)이 있으면 생략 가능,
-       필요 시 툴 인자로 호출별 override.
+    1. 필수 헤더를 유지한다. 기본 계좌가 있는 서버만 MCP 인자 생략을 허용한다.
     2. schema 타입을 `integer` -> `string` 으로 보정. HTTP 헤더 값은 항상 문자열이며,
        정수로 두면 FastMCP 가 httpx2 에 int 를 넘겨 `Header value must be str` 로 실패한다.
 
@@ -166,8 +168,8 @@ def load_spec(path: Path | None = None) -> dict[str, Any]:
 
     account_seq = spec.get("components", {}).get("parameters", {}).get("AccountSeq")
     if account_seq is not None:
-        account_seq["required"] = False
-        account_seq["schema"] = {"type": "string", "pattern": r"^\d+$"}
+        # Header values are ASCII, and regex "$" alone also accepts a final LF.
+        account_seq["schema"] = {"type": "string", "pattern": r"^[0-9]+$(?!\n)"}
     return spec
 
 
@@ -219,15 +221,41 @@ def build_server(
     enable_trading = settings.enable_trading if settings else False
     validate_output = settings.validate_output if settings else True
 
-    mcp = FastMCP.from_openapi(
+    default_account = http_client.headers.get(ACCOUNT_HEADER)
+    if (
+        default_account is None
+        and settings
+        and settings.default_account_seq is not None
+    ):
+        default_account = str(settings.default_account_seq)
+    inputs = RestInputs(default_account)
+    generated: list[tuple[HTTPRoute, Tool]] = []
+
+    def collect_tool(route: HTTPRoute, component: object) -> None:
+        if isinstance(component, Tool):
+            generated.append((route, component))
+
+    provider = OpenAPIProvider(
         openapi_spec=spec,
         client=client,
-        name="토스증권 MCP",
         route_maps=_route_maps(enable_trading=enable_trading),
-        mcp_component_fn=_annotate_component,
+        mcp_component_fn=collect_tool,
+        forward_client_headers=False,
         validate_output=validate_output,
+    )
+    mcp = FastMCP(
+        name="토스증권 MCP",
+        providers=[provider],
+        middleware=[inputs, UpstreamDiagnosticsMiddleware()],
+        strict_input_validation=True,
         lifespan=lifespan,
     )
+    # FastMCP logs and swallows component callback errors. Apply the contracts
+    # outside that callback so a schema adaptation failure stops server startup.
+    for route, tool in generated:
+        _annotate_component(route, tool)
+        adapt_tool_schema(route, tool)
+        inputs.register(tool)
     cache = CandleCache(db_path=settings.cache_db_path if settings else None)
     try:
         register_prompts(mcp)

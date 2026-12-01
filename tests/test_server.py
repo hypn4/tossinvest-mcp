@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import httpx2
+import pytest
 from fastmcp import Client, FastMCP
 from mcp.types import GetPromptResult, TextContent
 from pydantic import SecretStr
@@ -10,7 +11,7 @@ from pydantic import SecretStr
 from tossinvest_mcp.config import Settings
 from tossinvest_mcp.server import build_server, load_spec
 
-# 거래 비활성(기본) 시 노출되는 읽기 전용 툴: 스펙 생성 29개 + 계산형 분석 3개 = 32개
+# 거래 비활성(기본) 시 노출되는 읽기 전용 툴
 READ_ONLY_TOOLS = {
     # Market Data
     "getOrderbook",
@@ -33,6 +34,13 @@ READ_ONLY_TOOLS = {
     "getUsMarketCalendar",
     # Ranking
     "getRankings",
+    "getInvestorTradingRankings",
+    # Sector
+    "listSectors",
+    "getSector",
+    "getSectorStocks",
+    "getSectorEtfs",
+    "getSectorRankings",
     # Market Indicators
     "getMarketIndicatorPrices",
     "getMarketIndicatorCandles",
@@ -40,6 +48,7 @@ READ_ONLY_TOOLS = {
     # Account / Asset
     "getAccounts",
     "getHoldings",
+    "getTransactions",
     # Order History
     "getOrders",
     "getOrder",
@@ -94,7 +103,6 @@ async def test_default_is_read_only_tools() -> None:
         assert "issueOAuth2Token" not in names, "토큰 발급은 인증 계층 담당 -> 툴 제외"
         assert names.isdisjoint(TRADING_TOOLS), "기본은 읽기 전용 -> 주문 변경 툴 제외"
         assert names == READ_ONLY_TOOLS
-        assert len(names) == 32  # 스펙 생성 29 + 계산형 분석 3
     finally:
         await client.aclose()
 
@@ -106,7 +114,6 @@ async def test_enable_trading_exposes_all_tools() -> None:
         names = {t.name for t in await mcp.list_tools()}
         assert TRADING_TOOLS <= names, "거래 활성 시 주문 변경 툴 노출"
         assert names == ALL_TOOLS
-        assert len(names) == 38  # 읽기 전용 32 + 주문/조건주문 변경 6
     finally:
         await client.aclose()
 
@@ -243,13 +250,70 @@ async def test_overseas_prompts_reference_exchange_rate() -> None:
         await http.aclose()
 
 
-def test_account_header_relaxed_to_optional() -> None:
-    spec = load_spec()
-    assert spec["components"]["parameters"]["AccountSeq"]["required"] is False
+async def test_account_without_default_is_required_before_http() -> None:
+    calls: list[httpx2.Request] = []
+
+    def upstream(request: httpx2.Request) -> httpx2.Response:
+        calls.append(request)
+        return httpx2.Response(400)
+
+    async with (
+        httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(upstream)
+        ) as http,
+        Client(build_server(client=http)) as client,
+    ):
+        tool = next(t for t in await client.list_tools() if t.name == "getHoldings")
+        assert "X-Tossinvest-Account" in tool.input_schema["required"]
+        for args in (
+            {},
+            {"X-Tossinvest-Account": ""},
+            {"X-Tossinvest-Account": None},
+            {"X-Tossinvest-Account": "7\n"},
+            {"X-Tossinvest-Account": "７"},
+        ):
+            result = await client.call_tool("getHoldings", args, raise_on_error=False)
+            assert result.is_error
+    assert calls == []
 
 
-async def test_account_scoped_tool_exposes_optional_account_header() -> None:
+async def test_create_order_rejects_unknown_tool_arguments_before_http() -> None:
+    calls: list[httpx2.Request] = []
+
+    def upstream(request: httpx2.Request) -> httpx2.Response:
+        calls.append(request)
+        return httpx2.Response(200, json={"result": {"orderId": "offline-order"}})
+
+    async with (
+        httpx2.AsyncClient(
+            base_url="https://api.test", transport=httpx2.MockTransport(upstream)
+        ) as http,
+        Client(
+            build_server(_trading_settings(enable_trading=True), client=http)
+        ) as client,
+    ):
+        args = {
+            "X-Tossinvest-Account": "7",
+            "body": {
+                "symbol": "AAPL",
+                "side": "BUY",
+                "orderType": "MARKET",
+                "quantity": "1",
+            },
+        }
+        rejected = await client.call_tool_mcp(
+            "createOrder", {**args, "orderAmount": "10"}
+        )
+        assert rejected.is_error
+        assert not calls
+        accepted = await client.call_tool_mcp("createOrder", args)
+        assert not accepted.is_error
+    assert len(calls) == 1
+
+
+async def test_account_scoped_tool_exposes_optional_header_with_default() -> None:
     client = _mock_client()
+    client.headers["X-Tossinvest-Account"] = "7"
     try:
         mcp: FastMCP = build_server(client=client)
         holdings = await mcp.get_tool("getHoldings")
@@ -257,7 +321,7 @@ async def test_account_scoped_tool_exposes_optional_account_header() -> None:
         props = holdings.parameters.get("properties", {})
         required = holdings.parameters.get("required", [])
         assert "X-Tossinvest-Account" in props
-        assert "X-Tossinvest-Account" not in required  # 전역 기본 + 호출시 override
+        assert "X-Tossinvest-Account" not in required  # 기본값 + 호출시 override
 
         # 비계좌 엔드포인트엔 계좌 헤더가 없어야 한다
         prices = await mcp.get_tool("getPrices")
@@ -266,3 +330,34 @@ async def test_account_scoped_tool_exposes_optional_account_header() -> None:
         assert "symbols" in prices.parameters.get("required", [])
     finally:
         await client.aclose()
+
+
+@pytest.mark.parametrize("client_account", [None, "8"])
+async def test_injected_client_respects_account_defaults_without_mutation(
+    client_account: str | None,
+) -> None:
+    key = "X-Tossinvest-Account"
+    sent: list[str] = []
+    payload = load_spec()["paths"]["/api/v1/holdings"]["get"]["responses"]["200"][
+        "content"
+    ]["application/json"]["examples"]["emptyHoldings"]["value"]
+
+    def upstream(request: httpx2.Request) -> httpx2.Response:
+        sent.append(request.headers[key])
+        return httpx2.Response(200, json=payload)
+
+    config = _trading_settings(enable_trading=False)
+    config.default_account_seq = 7
+    async with httpx2.AsyncClient(
+        base_url="https://api.test",
+        headers={key: client_account} if client_account is not None else None,
+        transport=httpx2.MockTransport(upstream),
+    ) as http:
+        async with Client(build_server(config, client=http)) as client:
+            invalid = await client.call_tool_mcp("getHoldings", {key: None})
+            assert invalid.is_error
+            for args in ({}, {key: "9"}, {}):
+                await client.call_tool("getHoldings", args)
+        assert http.headers.get(key) == client_account
+    default = client_account if client_account is not None else "7"
+    assert sent == [default, "9", default]

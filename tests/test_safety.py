@@ -12,7 +12,10 @@ def isolated_suite(pytester: pytest.Pytester) -> pytest.Pytester:
     source = Path(__file__).with_name("conftest.py")
     if source.exists():
         pytester.makeconftest(source.read_text(encoding="utf-8"))
-    pytester.makeini("[pytest]\nmarkers =\n    e2e: explicit live API opt-in\n")
+    pytester.makeini(
+        "[pytest]\nasyncio_default_fixture_loop_scope = function\n"
+        "markers =\n    e2e: explicit live API opt-in\n"
+    )
     return pytester
 
 

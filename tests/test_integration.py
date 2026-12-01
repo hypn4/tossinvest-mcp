@@ -65,6 +65,12 @@ async def test_owned_client_auth_account_defaults_overrides_and_restart(
     assert not transports  # Assembly must not allocate a network client.
     for _ in range(2):
         async with Client(mcp, mode="2026-07-28") as client:
+            holdings = next(
+                t for t in await client.list_tools() if t.name == "getHoldings"
+            )
+            account = "X-Tossinvest-Account"
+            assert account not in holdings.input_schema.get("required", [])
+            assert "default" not in holdings.input_schema["properties"][account]
             assert not (
                 await client.call_tool("getPrices", {"symbols": "005930"})
             ).is_error
@@ -76,8 +82,8 @@ async def test_owned_client_auth_account_defaults_overrides_and_restart(
         latest = requests[-4:]
         assert latest[0][0] == "/api/v1/prices"
         assert latest[0][2] == {"symbols": "005930"}
-        assert [row[1]["x-tossinvest-account"] for row in latest] == [
-            "42",
+        assert [row[1].get("x-tossinvest-account") for row in latest] == [
+            None,
             "42",
             "999",
             "42",

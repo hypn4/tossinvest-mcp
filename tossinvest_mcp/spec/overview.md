@@ -1,11 +1,11 @@
 토스증권 OpenAPI 는 제공하는 기능에 따라 다음 **여섯 가지 카테고리**로 분류됩니다.
 
 - **인증 (Auth)** — OAuth 2.0 토큰 발급
-- **시세·종목 정보 (Market Data · Stock Info · Market Info · Market Indicators · Ranking)** — 시세, 종목 마스터, 환율, 장 운영 시간, 랭킹, 지수
+- **시세·종목 정보 (Market Data · Stock Info · Market Info · Market Indicators · Ranking · Sector)** — 시세, 종목 마스터, 환율, 장 운영 시간, 랭킹, 지수, 섹터
 - **계좌·자산 (Account · Asset)** — 계좌 목록 및 보유 주식 조회
 - **주문 (Order · Order History · Order Info)** — 주문 생성·정정·취소, 주문 조회, 거래 가능 정보
 - **조건주문 (Conditional Order · Conditional Order History)** — 감시 조건 등록 시 자동 매매 (단일 · OCO · OTO)
-- **웹소켓 (Trade·Orderbook·Order Event)** — 실시간 체결·호가·주문 이벤트 구독
+- **웹소켓 (Trade·Orderbook·Order Event·Conditional Order Event)** — 실시간 체결·호가·주문·조건주문 이벤트 구독
 
 국내 및 미국 주식의 시세, 종목 정보, 환율, 장 운영 시간 등 시장 데이터를 조회할 수 있고, 본인 계좌의 보유 주식과 주문·조건주문을 관리할 수 있습니다.
 
@@ -29,8 +29,9 @@
 - 수급 동향 (투자자별 매매동향, 프로그램매매, 공매도, 신용거래, 대차거래 — 국내 종목)
 - 환율 (KRW↔USD)
 - 장 운영 시간 (KRX·NXT 국내 캘린더, 미국 캘린더)
-- 랭킹 (거래대금·거래량·등락률 / 시장 전체·토스증권 체결 기준)
+- 랭킹 (거래대금·거래량·등락률 / 시장 전체·토스증권 체결 기준, 투자자별 순매수·순매도 상위)
 - 지수 (국내 지수·국채 현재가, 캔들, 투자자별 매매대금)
+- 섹터 (산업 분류 목록·상세, 섹터별 구성 주식·ETF, 섹터 랭킹)
 
 사용자 계좌와 무관한 정보이므로 **OAuth 2.0 토큰만으로 호출 가능**합니다.
 
@@ -62,14 +63,14 @@
 
 ### 웹소켓
 
-시세·주문 이벤트를 실시간으로 전달받는 웹소켓 API 입니다.
+시세·주문·조건주문 이벤트를 실시간으로 전달받는 웹소켓 API 입니다.
 
 - 실시간 체결·호가 구독
-- 실시간 주문 이벤트 구독
+- 실시간 주문·조건주문 이벤트 구독
 
 ### 연동 방식
 
-토스증권 Open API 는 **REST API** 와 **웹소켓**(실시간 시세·주문 이벤트 구독)을 제공합니다. 웹소켓 연동 방법은 아래 [웹소켓 연동](#웹소켓-연동) 섹션을 참고하세요.
+토스증권 Open API 는 **REST API** 와 **웹소켓**(실시간 시세·주문·조건주문 이벤트 구독)을 제공합니다. 웹소켓 연동 방법은 아래 [웹소켓 연동](#웹소켓-연동) 섹션을 참고하세요.
 
 ---
 
@@ -120,6 +121,7 @@
 | 엔드포인트 | 설명 |
 |------|------|
 | `GET /api/v1/rankings` | 랭킹 조회 (거래대금·거래량·등락률 / 시장 전체·토스증권 체결 기준) |
+| `GET /api/v1/rankings/investor-trading` | 투자자별 순매수·순매도 랭킹 조회 (외국인·기관·개인 순매수·순매도 상위, 국내 종목) |
 #### Market Indicators — 시장 지표
 
 | 엔드포인트 | 설명 |
@@ -127,6 +129,16 @@
 | `GET /api/v1/market-indicators/prices` | 시장 지표 현재가 조회 (국내 지수·국채) |
 | `GET /api/v1/market-indicators/{symbol}/candles` | 시장 지표 캔들 차트 조회 (1분봉 · 일봉) |
 | `GET /api/v1/market-indicators/{symbol}/investor-trading` | 투자자별 매매대금 조회 (코스피·코스닥) |
+
+#### Sector — 섹터
+
+| 엔드포인트 | 설명 |
+|------|------|
+| `GET /api/v1/sectors` | 섹터 목록 조회 (전체 계층) |
+| `GET /api/v1/sectors/{sectorId}` | 섹터 상세 조회 (프로필 · 시장별 기간 등락률) |
+| `GET /api/v1/sectors/{sectorId}/stocks` | 섹터 구성 주식 조회 (시가총액순 전체) |
+| `GET /api/v1/sectors/{sectorId}/etfs` | 섹터 관련 ETF 조회 |
+| `GET /api/v1/sectors/rankings` | 섹터 랭킹 조회 (등락률 · 거래대금 상위) |
 
 ### 계좌·자산
 
@@ -188,7 +200,7 @@
 
 | 엔드포인트 | 설명 |
 |------|------|
-| `GET /ws/v1` (웹소켓) | 실시간 체결·호가·본인 주문 이벤트 구독 — [웹소켓 연동](#웹소켓-연동) 참고 |
+| `GET /ws/v1` (웹소켓) | 실시간 체결·호가·본인 주문·조건주문 이벤트 구독 — [웹소켓 연동](#웹소켓-연동) 참고 |
 
 ---
 
@@ -204,7 +216,7 @@
 curl -s -X POST 'https://openapi.tossinvest.com/oauth2/token' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
   -d 'grant_type=client_credentials' \
-  -d 'client_id=xxx' \
+  -d 'client_id=tsck_live_example-client-id' \
   -d 'client_secret=yyy'
 
 # 2) 시세·종목 정보 (토큰만 필요)
@@ -230,6 +242,7 @@ curl -s 'https://openapi.tossinvest.com/api/v1/holdings' \
 | `AUTH` | 초당 최대 5회 | -- |
 | `ACCOUNT` | 초당 최대 1회 | -- |
 | `ASSET` | 초당 최대 5회 | -- |
+| `TRANSACTION` | 초당 최대 5회 | -- |
 | `STOCK` | 초당 최대 5회 | -- |
 | `STOCK_ALL` | 초당 최대 1회 | -- |
 | `STOCK_TRADING_TREND` | 초당 최대 10회 | -- |
@@ -240,6 +253,8 @@ curl -s 'https://openapi.tossinvest.com/api/v1/holdings' \
 | `MARKET_INDICATOR_PRICE` | 초당 최대 10회 | -- |
 | `MARKET_INDICATOR` | 초당 최대 10회 | -- |
 | `MARKET_INDICATOR_CHART` | 초당 최대 5회 | -- |
+| `SECTOR` | 초당 최대 5회 | -- |
+| `SECTOR_RANKING` | 초당 최대 5회 | -- |
 | `ORDER` | 초당 최대 10회 | 09:00 ~ 09:10 KST: **초당 최대 10회** |
 | `ORDER_HISTORY` | 초당 최대 5회 | -- |
 | `ORDER_INFO` | 초당 최대 6회 | 09:00 ~ 09:10 KST: **초당 최대 3회** |
@@ -247,6 +262,7 @@ curl -s 'https://openapi.tossinvest.com/api/v1/holdings' \
 | `CONDITIONAL_ORDER_HISTORY` | 초당 최대 10회 | -- |
 
 - 위 한도는 운영 상황에 따라 사전 공지 없이 조정될 수 있으며, 현재 허용 한도는 응답 헤더 `X-RateLimit-Limit` 으로 확인할 수 있습니다.
+- 비정상 사용이 의심되는 일부 IP 대역에서는 요청 한도를 초당 최대 1회로 제한합니다.
 
 ### 응답 헤더
 
@@ -293,7 +309,7 @@ curl -s 'https://openapi.tossinvest.com/api/v1/holdings' \
 | HTTP Status               | 에러 코드                                | 발생 이유 |
 |---------------------------|--------------------------------------|---|
 | 400 BAD_REQUEST           | `invalid-request`                    | 요청이 유효하지 않습니다. 호가 유형·주문 방향·수량·금액·필수 파라미터 누락 등 다양한 사유가 있습니다. |
-| 400 BAD_REQUEST           | `confirm-high-value-required`        | 주문 생성/정정 시 주문 금액이 1억원 이상인데 `confirmHighValueOrder` 가 `true` 가 아닙니다. |
+| 400 BAD_REQUEST           | `confirm-high-value-required`        | 주문 생성/정정, 지정가 조건주문 생성/수정 시 주문 금액이 1억원 이상인데 `confirmHighValueOrder` 가 `true` 가 아닙니다. |
 | 400 BAD_REQUEST           | `account-header-required`            | `X-Tossinvest-Account` 헤더가 전달되지 않았습니다. |
 | 400 BAD_REQUEST           | `unsupported-ranking-duration`       | `TOP_GAINERS`·`TOP_LOSERS` 랭킹은 `duration=realtime` 을 지원하지 않습니다. |
 | 400 BAD_REQUEST           | `unsupported-symbol`                 | 시장 지표 심볼 카탈로그에서 지원하지 않는 심볼입니다. 투자자별 매매대금은 `KOSPI`·`KOSDAQ` 만 지원합니다. |
@@ -305,6 +321,7 @@ curl -s 'https://openapi.tossinvest.com/api/v1/holdings' \
 | 401 UNAUTHORIZED          | `token-revoked`                      | 새로 발급된 토큰으로 대체되어 이전 토큰이 무효화되었습니다. 토큰은 클라이언트당 1개만 유효하니 최신 토큰으로 다시 시도하세요. |
 | 401 UNAUTHORIZED          | `login-user-not-found`               | 토큰에 대응하는 로그인 정보를 찾을 수 없습니다. |
 | 403 FORBIDDEN             | `edge-blocked`                       | 허용되지 않은 요청입니다. |
+| 403 FORBIDDEN             | `ip-not-allowed`                     | 허용되지 않은 IP 주소입니다. 허용 IP 목록에 없는 IP 에서 호출했습니다. 토큰 발급(`POST /oauth2/token`)은 OAuth2 형식의 `access_denied` 로 응답합니다. |
 | 403 FORBIDDEN             | `forbidden`                          | 요청에 필요한 권한이 부족합니다. |
 | 404 NOT_FOUND             | `edge-blocked`                       | 요청한 API 경로를 지원하지 않습니다. |
 | 404 NOT_FOUND             | `stock-not-found`                    | 요청한 종목을 찾을 수 없습니다. |
@@ -312,12 +329,13 @@ curl -s 'https://openapi.tossinvest.com/api/v1/holdings' \
 | 404 NOT_FOUND             | `account-not-found`                  | `X-Tossinvest-Account` 헤더가 가리키는 계좌를 찾을 수 없습니다. |
 | 404 NOT_FOUND             | `order-not-found`                    | `orderId` 에 해당하는 주문을 찾을 수 없습니다. |
 | 404 NOT_FOUND             | `conditional-order-not-found`        | `conditionalOrderId`·`type` 에 해당하는 조건주문을 찾을 수 없습니다. |
+| 404 NOT_FOUND             | `sector-not-found`                   | `sectorId` 에 해당하는 섹터를 찾을 수 없습니다. |
 | 409 CONFLICT              | `request-in-progress`                | 동일 `clientOrderId` 에 대한 주문 생성 요청이 이미 처리 중입니다. |
 | 409 CONFLICT              | `already-filled`                     | 정정/취소 대상 주문이 이미 체결된 상태입니다. |
 | 409 CONFLICT              | `already-canceled`                   | 정정/취소 대상 주문이 이미 취소된 상태입니다. |
 | 409 CONFLICT              | `already-modified`                   | 정정/취소 대상 주문이 이미 정정된 상태입니다. |
 | 409 CONFLICT              | `already-rejected`                   | 정정/취소 대상 주문이 이미 거부된 상태입니다. |
-| 409 CONFLICT              | `already-processing`                 | 동일 주문에 대한 정정/취소가 이미 처리 중입니다. |
+| 409 CONFLICT              | `already-processing`                 | 동일 주문에 대한 정정/취소가 이미 처리 중이거나, 수정/취소하려는 조건주문의 상태가 동시에 바뀌었습니다(조건 실행 등). |
 | 409 CONFLICT              | `opposite-pending-order-exists`      | 동일 종목에 반대 방향의 체결 대기 주문이 존재합니다. |
 | 414 URI_TOO_LONG          | `edge-blocked`                       | 요청 URI 길이를 초과했습니다. |
 | 415 UNSUPPORTED_MEDIA_TYPE | `unsupported-content-type`          | 지원하지 않는 `Content-Type` 입니다. 요청 본문은 `application/json` 을 사용해 주세요. |
@@ -337,7 +355,8 @@ curl -s 'https://openapi.tossinvest.com/api/v1/holdings' \
 | 422 UNPROCESSABLE_ENTITY  | `duplicate-conditional-order`        | 동일 종목에 이미 그룹 조건주문(OCO/OTO)이 있습니다. (OCO·OTO 는 종목당 1개 / SINGLE 은 제한 없음) |
 | 422 UNPROCESSABLE_ENTITY  | `condition-already-met`              | 설정한 가격이 이미 조건을 충족했습니다. 가격을 다시 설정해 주세요. |
 | 422 UNPROCESSABLE_ENTITY  | `idempotency-key-conflict`           | 동일 `clientOrderId` 로 내용이 다른 주문(주문 생성·조건주문)을 재요청했습니다. |
-| 422 UNPROCESSABLE_ENTITY  | `account-restricted`                 | 계좌 상태가 해당 주문을 허용하지 않습니다. (RIA·연금·종합매매 등) |
+| 422 UNPROCESSABLE_ENTITY  | `account-restricted`                 | 계좌 상태가 해당 주문을 허용하지 않습니다. (RIA·연금·종합매매, 매수·매도 제한 계좌 등) |
+| 422 UNPROCESSABLE_ENTITY  | `max-order-amount-exceeded`          | 주문 금액이 최대 주문가능금액(30억원)을 초과했습니다. (주문 생성/정정, 지정가 조건주문 생성/수정) |
 | 429 TOO_MANY_REQUESTS     | `edge-rate-limit-exceeded`           | Rate limit 초당 요청 수를 초과했습니다. |
 | 429 TOO_MANY_REQUESTS     | `rate-limit-exceeded`                | Rate limit 초당 요청 수를 초과했습니다. |
 | 500 INTERNAL_SERVER_ERROR | `internal-error`                     | 서버 일시 장애. |
@@ -349,9 +368,9 @@ curl -s 'https://openapi.tossinvest.com/api/v1/holdings' \
 
 REST 조회(요청-응답)와 달리, 웹소켓은 한 번 연결해두면 시세·주문의 변동분을 **실시간으로 전달**받는 통로입니다. 엔드포인트는 `wss://openapi-ws.tossinvest.com/ws/v1` 하나이며, 받고 싶은 데이터(체결·호가·주문 등)는 구독 메시지의 `type` 으로 선택합니다. 구독은 **선언형(declarative)** 으로, 클라이언트가 보내는 JSON 배열 1개가 곧 현재 구독 전체입니다.
 
-수신 프레임의 `topic` 은 구독 선언의 `type` 뒤에 `codes` 원소를 `:` 로 이어 붙인 값입니다 — `trade:us` 로 `AAPL` 을 구독하면 `trade:us:AAPL`, `personal:order` 로 계좌 `3` 을 구독하면 `personal:order:3`.
+수신 프레임의 `topic` 은 구독 선언의 `type` 뒤에 `codes` 원소를 `:` 로 이어 붙인 값입니다 — `trade:us` 로 `AAPL` 을 구독하면 `trade:us:AAPL`, `personal:order` 로 계좌 `3` 을 구독하면 `personal:order:3`, `personal:conditional-order` 로 계좌 `3` 을 구독하면 `personal:conditional-order:3`.
 
-채널별 구독 방법과 수신 payload 스키마·예제는 API 문서 **웹소켓** 그룹의 채널 항목(**Trade**·**Orderbook**·**Order Event**)을, 수신 프레임 구분 규칙과 한도는 **Connection** 항목을 참고하세요.
+채널별 구독 방법과 수신 payload 스키마·예제는 API 문서 **웹소켓** 그룹의 채널 항목(**Trade**·**Orderbook**·**Order Event**·**Conditional Order Event**)을, 수신 프레임 구분 규칙과 한도는 **Connection** 항목을 참고하세요.
 
 ### 기능 목록
 
@@ -360,6 +379,7 @@ REST 조회(요청-응답)와 달리, 웹소켓은 한 번 연결해두면 시�
 | 실시간 체결 | `trade:{시장}` | 체결 틱(체결가·체결량)을 실시간 푸시 |
 | 실시간 호가 | `orderbook:{시장}` | 매도/매수 호가를 실시간 푸시 |
 | 실시간 주문 | `personal:order` | 본인 계좌의 주문 이벤트를 실시간 푸시 |
+| 실시간 조건주문 | `personal:conditional-order` | 본인 계좌의 조건주문 상태 변화를 실시간 푸시 |
 
 `{시장}` 은 미국 `us`, 국내(통합) `kr` 입니다. 국내는 통합 시세(KRX+NXT)만 노출합니다.
 
@@ -385,6 +405,7 @@ REST 조회(요청-응답)와 달리, 웹소켓은 한 번 연결해두면 시�
    ```
 
 4. **연결 유지** — 서버는 **클라이언트로부터의 수신이 180초간 없으면** 연결을 종료합니다. 서버가 보내주는 데이터는 이 타이머를 리셋하지 않으므로, 데이터를 받고 있는 중에도 180초 이내 주기로 `PING` 을 보내세요(**60초 간격 권장**) — 요청 형식과 `pong` 응답은 **Connection** 채널의 **[송신] PING** 스펙을 참고하세요. 웹소켓 표준 ping/pong 프레임도 지원됩니다.
+5. **토큰 만료·폐기** — 연결 유지 중에도 서버가 토큰을 재검증합니다. 토큰이 만료되거나 재발급·삭제로 무효가 되거나, 허용 IP 목록에서 접속 IP 가 빠지거나, 구독 중인 계좌가 더 이상 지원되지 않으면 `auth-revoked` 에러 프레임을 보낸 뒤 연결을 닫습니다. **토큰이 만료되면 연결도 종료되므로**, 만료 전에 새 토큰을 발급받아 재연결하세요.
 
 터미널에서 위 흐름을 그대로 따라해볼 수 있습니다 (`wscat` 은 Node.js 가 있으면 `npx` 로 바로 실행됩니다):
 
@@ -393,7 +414,7 @@ REST 조회(요청-응답)와 달리, 웹소켓은 한 번 연결해두면 시�
 curl -s -X POST 'https://openapi.tossinvest.com/oauth2/token' \
   -H 'Content-Type: application/x-www-form-urlencoded' \
   -d 'grant_type=client_credentials' \
-  -d 'client_id=xxx' \
+  -d 'client_id=tsck_live_example-client-id' \
   -d 'client_secret=yyy'
 
 # 2) 웹소켓 연결
@@ -416,8 +437,9 @@ npx -y wscat -c 'wss://openapi-ws.tossinvest.com/ws/v1' \
 |---|---|---|
 | 시세 (`trade`·`orderbook`) | LOSSY | 수신이 밀리면 중간 프레임이 유실될 수 있습니다 (항상 최신 상태 우선, 유실 감지용 sequence 미제공) |
 | 주문 (`personal:order`) | LOSSLESS | 미소비분(backlog)을 건너뛰지 않고 유지합니다. 수신이 2초 이상 계속 막히면 연결이 종료됩니다 |
+| 조건주문 (`personal:conditional-order`) | LOSSLESS | 미소비분(backlog)을 건너뛰지 않고 유지합니다. 수신이 2초 이상 계속 막히면 연결이 종료됩니다 |
 
-LOSSLESS 보장은 연결 세션 내에 한정됩니다. 연결이 끊긴 구간의 이벤트는 다시 전달되지 않으므로, 재연결 후 `GET /api/v1/orders` 로 주문 상태를 재동기화하세요.
+LOSSLESS 보장은 연결 세션 내에 한정됩니다. 연결이 끊긴 구간의 이벤트는 다시 전달되지 않으므로, 재연결 후 `GET /api/v1/orders` 와 `GET /api/v1/conditional-orders`(`status=OPEN`·`status=CLOSED`)로 주문·조건주문 상태를 재동기화하세요.
 
 ### 웹소켓 Rate Limits
 
@@ -437,7 +459,7 @@ LOSSLESS 보장은 연결 세션 내에 한정됩니다. 연결이 끊긴 구간
 |---|---|---|
 | `subscriptions` | `{"type":"subscriptions","id":"req-1","subscribed":[...],"rejected":[...]}` | 선언 결과 ack — 구독 확정(`subscribed`)·거부(`rejected`) 목록. `id` 는 보냈을 때만 echo |
 | `message` | `{"type":"message","topic":"{full key}","data":{...}}` | 실시간 데이터(체결·호가·주문) |
-| `error` | `{"type":"error","error":{"code":"...","message":"..."},"id":"req-1"}` | 선언 단위 실패(기존 구독 유지) 또는 서버 배포 시(`server-shutdown`). `id` 는 보냈을 때만 echo |
+| `error` | `{"type":"error","error":{"code":"...","message":"..."},"id":"req-1"}` | 선언 단위 실패(기존 구독 유지), 서버 배포 시(`server-shutdown`) 또는 토큰 재검증 실패 시(`auth-revoked`). `id` 는 보냈을 때만 echo |
 | `pong` | `{"type":"pong"}` | keepalive 응답 |
 
 ### 웹소켓 에러 / 거부
@@ -462,9 +484,10 @@ LOSSLESS 보장은 연결 세션 내에 한정됩니다. 연결이 끊긴 구간
 | `error.code` | `too-many` | 해석 후 구독 수 100건 초과(안전망) |
 | `error.code` | `rate-limit-exceeded` | 선언 빈도 5회/초 초과 |
 | `error.code` | `internal-error` | 서버 내부 오류 |
+| `error.code` | `auth-revoked` | 연결 중 토큰 재검증 실패(만료·재발급·삭제, 허용 IP 제외, 구독 계좌 부적격) — `id` 없는 연결 단위 에러, 프레임 직후 연결 종료. 새 토큰으로 재연결 필요 |
 | `error.code` | `server-shutdown` | 서버 배포 시에는 프레임 직후 연결 종료, 재연결 후 재선언 필요 |
 | `rejected[].code` | `stock-not-found` | 종목 마스터에 없는 symbol (나머지는 정상 구독) |
 | `rejected[].code` | `symbol-market-mismatch` | 선언 마켓과 종목의 마켓 불일치 |
-| `rejected[].code` | `account-not-found` | `personal:order` 의 `accountSeq` 가 본인 계좌가 아니거나 구독 부적격 (해당 계좌만 거부) |
+| `rejected[].code` | `account-not-found` | `personal:order`·`personal:conditional-order` 의 `accountSeq` 가 본인 계좌가 아니거나 구독 부적격 (해당 계좌만 거부) |
 
 `rejected[]` 항목은 원인을 수정하기 전에는 재선언에 포함해도 같은 이유로 다시 거부됩니다 — full-replace 특성상 재연결·재선언 때마다 반복되므로, 거부된 항목은 선언 목록에서 빼거나 수정한 뒤 다시 선언하세요. 일부 거부여도 `subscribed` 항목은 정상 구독되고 연결은 유지됩니다.

@@ -45,9 +45,12 @@ async def test_read_only_rest_endpoints() -> None:
         accounts.raise_for_status()
         assert accounts.json() is not None
 
-        # 3) getHoldings: default_account_seq 설정 시에만 (전역 계좌 헤더 주입 라이브 확인)
+        # 3) getHoldings: 직접 HTTP 요청에는 계좌 헤더를 명시한다.
         if settings.default_account_seq is not None:
-            holdings = await client.get("/api/v1/holdings")
+            holdings = await client.get(
+                "/api/v1/holdings",
+                headers={"X-Tossinvest-Account": str(settings.default_account_seq)},
+            )
             holdings.raise_for_status()
             assert holdings.json() is not None
 

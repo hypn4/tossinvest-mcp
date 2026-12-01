@@ -8,62 +8,68 @@
 토스증권 Open API를 [MCP](https://modelcontextprotocol.io) 도구로 노출하는 서버입니다.
 Claude 같은 AI 에이전트가 국내·미국 주식의 시세/보유 종목/주문/기술적 분석을 도구로 사용할 수 있습니다.
 
-> **English**: MCP server exposing the Toss Securities (토스증권) Open API as tools for Claude and other AI agents. Covers Korean and US stock quotes, market-wide stock lists, Korean investor/program/short-selling/credit/lending trends, holdings, order execution, conditional orders (SINGLE/OCO/OTO), market rankings, index indicators, and a session-aware technical-analysis dashboard (MACD/RSI/Bollinger/VWAP). Read-only by default; opt-in trading. (Korean docs below.)
+> **English**: MCP server exposing the Toss Securities (토스증권) Open API as tools for Claude and other AI agents. Covers Korean and US stock quotes, sectors and ETFs, investor trading rankings, holdings and transaction history, orders and conditional orders (SINGLE/OCO/OTO), and technical analysis. Read-only by default; trading is opt-in. Open API v1.2.31 support was introduced in `tossinvest-mcp` 0.6.0.
 
 > **실거래 경고**: 주문 실행 툴은 실제 주문/실자금을 발생시킵니다.
 > 기본값은 **읽기 전용**이며, `TOSS_ENABLE_TRADING=true`일 때만 주문 실행 툴이 켜집니다.
 
-## 할 수 있는 일
+## 무엇을 할 수 있나요?
 
 - **시세**: 현재가, 호가, 체결 내역, 캔들 차트, 상/하한가
 - **종목/시장**: 마켓별 전체 종목 목록(상태·유형·보통주 필터), 종목 정보, 매수 유의사항, 환율, 국내/해외 장 운영시간
 - **국내 수급**: 투자자별 매매동향, 프로그램매매, 공매도, 신용거래, 대차거래 시계열
-- **랭킹/지표**: 거래대금/거래량/등락률 랭킹, 시장 지표(국내 지수·국채 시세/캔들/투자자별 매매대금)
+- **랭킹/지표**: 거래대금·거래량·등락률 랭킹, 국내 투자자별 순매수·순매도 랭킹, 시장 지표(국내 지수·국채 시세/캔들/투자자별 매매대금)
+- **섹터**: 섹터 목록·상세, 구성 주식, 관련 ETF, 시장별 섹터 랭킹
 - **기술적 분석**: 지표 대시보드(이동평균/MACD/RSI/볼린저밴드/ATR/OBV/MFI 등), 장중 VWAP, 호재/악재 데이터 신호
-- **계좌/조회**: 계좌 목록, 보유 종목, 주문·조건주문 내역, 매수 가능 금액, 매도 가능 수량, 수수료
+- **계좌/조회**: 계좌 목록, 보유 종목, 거래내역(매매·입출금·환전·배당 등), 주문·조건주문 내역, 매수 가능 금액, 매도 가능 수량, 수수료
 - **주문 실행** *(거래 활성화 시)*: 주문 생성/정정/취소, 조건주문 등록/수정/취소 (단일·OCO·OTO)
 - **워크플로 프롬프트**: 포트폴리오 분석, 차트 분석, 매수 전 체크리스트 등 바로 쓰는 분석 템플릿
 
-## API 지원 범위
+## 어떤 API를 지원하나요?
 
-2026-09-17에 확인한 토스증권 Open API **v1.2.17**을 고정해 사용합니다.
-읽기 전용 도구는 **32개**, 거래 활성화 시 **38개**입니다. 런타임에 사양을 자동 교체하지 않습니다.
+2026-12-01에 확인한 토스증권 Open API **v1.2.31**을 고정해 사용합니다.
+기본 모드에서는 읽기 전용 도구 **39개**를 제공하며, 거래를 활성화하면 주문 변경 도구 6개를 더해 **45개**가 됩니다. 런타임에 사양을 자동 교체하지 않습니다.
 원본 URL·검증 해시·버전별 변경점은 [`spec/SOURCE.md`](tossinvest_mcp/spec/SOURCE.md)에 기록합니다.
 
-원본 OpenAPI 파일은 수정하지 않습니다. `load_spec()`가 메모리에 읽은 component schema의
-레거시 `nullable: true`만 JSON Schema의 `anyOf: [기존 제약, {type: null}]`로 보정합니다.
-현재 v1.2.17에서는 조건주문 생성·수정·조회 모델의 `second` 세 곳이 대상입니다.
-따라서 `SINGLE` 조회의 `second: null`을 데이터 변경 없이 처리하면서, `first`의 필수 여부와
-비-null 객체의 필드·enum 검증은 유지합니다. 예제·기본값 데이터에는 이 변환을 적용하지 않으며,
-이미 표준 null 허용 표현을 쓰는 스키마도 그대로 둡니다. 출력 검증을 끄는 우회는 사용하지 않습니다.
+공식 `openapi.json`·`overview.md`는 예제까지 원본 그대로 보관합니다. 런타임 보정은 메모리의
+스키마에만 적용합니다. 예를 들어 조건주문 생성·수정·조회 모델의 `second` 세 곳은 기존
+제약을 유지하면서 `null`도 허용합니다. `getStocks`는 공식 국내 ETF 예제에 맞춰
+`securityType`이 `ETF`인 항목에서만 `englishName` 생략을 허용합니다. 값이 있으면
+문자열이어야 하며, ETF가 아닌 항목에는 `englishName`이 여전히 필수입니다. 다른 필드와
+도구의 출력 검증은 그대로 적용합니다.
 
 이 서버는 **REST API와 계산형 분석**을 지원합니다. 토스증권의 별도 AsyncAPI 기반
 WebSocket 실시간 구독·이벤트 스트리밍은 아직 구현하지 않았습니다.
 
-## 의존성과 FastMCP 4
+## 어떤 의존성과 MCP API를 사용하나요?
 
-2026-09-18에 PyPI의 최신 안정 릴리스를 확인해 런타임·개발·빌드 의존성과 `uv.lock`의
+2026-12-01에 PyPI의 최신 안정 릴리스를 확인해 런타임·개발·빌드 의존성과 `uv.lock`의
 간접 의존성을 함께 갱신했습니다. 미검증된 다음 주버전이 자동 설치되지 않도록 직접 의존성에
 주버전 상한을 두되, 현재 지원 주버전의 새 안정 릴리스는 허용합니다. 정확한 재현에는
 `uv sync --frozen`을 사용합니다.
 
-잠금 파일의 외부 패키지 80개 중 79개는 조사 시점의 최신 안정 릴리스입니다.
-`pydantic-core`는 최신 개별 릴리스가 아니라 Pydantic 2.13.5가 정확히 요구하는
-`2.46.5`를 사용합니다. Pydantic과 분리해 강제로 올리지 않습니다.
+간접 의존성은 상위 패키지가 허용하는 버전으로 해석합니다. 예를 들어 `pydantic-core`는
+Pydantic 2.14.4가 지정한 `2.50.5`를 사용하며, 별도로 버전을 덮어쓰지 않습니다.
 
 | 역할 | 기준 버전 |
 |---|---|
-| REST 자동 생성 | FastMCP 4.0.5, MCP SDK 2.2.0 |
-| HTTP·인증·재시도 | HTTPX2 2.13.0 |
-| 설정·검증 | Pydantic 2.13.5, pydantic-settings 2.15.0 |
+| REST 자동 생성 | FastMCP 4.2.6, MCP SDK 2.3.0 |
+| HTTP·인증·재시도 | HTTPX2 2.17.0 |
+| 설정·검증 | Pydantic 2.14.4, pydantic-settings 2.16.3, jsonschema 4.26.0 (런타임) |
 | 지표 계산 | talipp 2.7.0 |
-| 테스트 | pytest 9.1.1, pytest-asyncio 1.4.0, jsonschema 4.26.0, PyYAML 6.0.3 |
-| 정적 검사 | Ruff 0.16.8, Pyright 1.1.414 |
-| 빌드 | Hatchling 1.32.3, hatch-vcs 0.5.0 |
-| 의존성 해석·CI | uv 0.12.16 |
+| 테스트 | pytest 9.2.0, pytest-asyncio 1.5.0, PyYAML 6.0.4 |
+| 정적 검사 | Ruff 0.17.6, Pyright 1.1.414 |
+| 빌드 | Hatchling 1.33.0, hatch-vcs 0.5.0 |
+| 의존성 해석·CI | uv 0.13.10 |
 
-`FastMCP.from_openapi()` 기반 자동 생성은 유지합니다. Python의 MCP 모델 필드는
-`read_only_hint` 등의 snake_case를 사용하지만, 프로토콜 JSON과 토스 API 필드명은 바꾸지 않습니다.
+REST 도구는 `OpenAPIProvider`로 생성해 `FastMCP(providers=[...], strict_input_validation=True)`에
+등록합니다. 정의되지 않은 최상위 인자를 조용히 무시하지 않고 오류로 반환합니다.
+서버 미들웨어는 MCP SDK의 `CallToolRequestParams`로 타입이 지정된 `on_call_tool`에서
+`oneOf`를 포함한 공개 입력 스키마를 검증합니다. 잘못된 인자는 토큰 발급이나 REST 요청
+전에 거부합니다. MCP 전송으로 들어온 HTTP 헤더는 토스 API에 암묵적으로 전달하지
+않습니다. 계좌를 지정하려면 도구 인자나 서버 기본값을 사용하세요. Python의 MCP 모델
+필드는 `read_only_hint` 등의 snake_case를 사용하지만, 프로토콜 JSON과 토스 API 필드명은
+바꾸지 않습니다.
 외부 HTTP 클라이언트를 주입할 때는 기존 `httpx.AsyncClient` 대신 `httpx2.AsyncClient`를
 사용해야 합니다. 인증·재시도·수명주기·분석·스펙 갱신·테스트 모두 HTTPX2로 통일했으며
 구형 HTTPX 호환 별칭이나 중복 REST 모델은 두지 않습니다.
@@ -80,27 +86,60 @@ SDK v2 클라이언트는 잘못된 structured content에 대해 `RuntimeError`�
 
 `tossinvest-mcp` 실행 진입점은 FastMCP의 Python camelCase 호환 브리지를 끕니다.
 `build_server()`를 다른 애플리케이션에 임베딩할 때는 호스트의 전역 FastMCP 설정을 변경하지
-않지만, 이 프로젝트 코드는 네이티브 snake_case 필드만 사용합니다. 토스 원본 스펙의
-`nullable`·계좌 헤더 보정은 현재 응답을 처리하기 위한 어댑터이므로 유지합니다.
+않지만, 이 프로젝트 코드는 네이티브 snake_case 필드만 사용합니다.
 
-## 빠른 시작
+## 새 API를 쓰려면 어떻게 시작하나요?
 
-1. [토스증권 OpenAPI 콘솔](https://developers.tossinvest.com/docs)에서 `client_id`/`client_secret` 발급
-2. 설정 후 실행:
+[PyPI 배포판](https://pypi.org/project/tossinvest-mcp/)은 `uvx tossinvest-mcp`로 실행하세요.
+투자자 랭킹·섹터·거래내역 조회 7종은 `tossinvest-mcp` 0.6.0에서 추가됐습니다.
+저장소를 복제하지 않아도 되며, MCP 클라이언트에 등록하는 명령은 [아래 예시](#claude-code-pypi-배포판)를 참고하세요.
+소스에서 실행하려면 다음 순서로 설정하세요.
+
+1. [토스증권 OpenAPI 콘솔](https://developers.tossinvest.com/docs)에서 `client_id`와 `client_secret`을 발급받으세요.
+2. 저장소 루트에서 `.env`가 없으면 `cp .env.example .env`로 만든 뒤 발급받은 값을 입력하세요. 기존 `.env`는 덮어쓰지 마세요.
+3. 잠금 파일과 동기화하고 저장소 루트에서 서버를 실행하세요. `.env`는 실행 작업 디렉터리에서 읽습니다.
 
 ```bash
-cp .env.example .env   # 발급받은 키 입력
-uv sync
-uv run tossinvest-mcp
+uv sync --locked
+uv run --locked tossinvest-mcp
 ```
 
 설정할 수 있는 모든 값은 [`.env.example`](.env.example)에 정리되어 있습니다.
 
-## Claude Code에 등록
+## MCP 클라이언트에 어떻게 연결하나요?
 
-### 추천: `uvx` (설치/클론 없이 어디서나)
+### Claude Code: 로컬 체크아웃
 
-`uvx`로 바로 실행할 수 있습니다. 자격증명은 `--env`로 전달하므로 `.env` 파일이 필요 없습니다:
+PyPI 대신 소스에서 실행하려면 체크아웃 경로를 지정하세요. 자격증명은 저장소의 `.env`에서 읽습니다.
+
+```bash
+claude mcp add tossinvest -- uv --directory /path/to/tossinvest-mcp run --locked tossinvest-mcp
+```
+
+### omp: 현재 세션의 `tossinvest` 연결
+
+교체할 세션의 제어 환경에서 저장소 루트로 이동한 뒤 실행하세요. 다음은 새 연결을
+만들거나 `o2ctl`로 이미 마운트한 연결을 교체할 때 쓰는 명령입니다. 기존 `.env`와 거래
+설정은 변경하지 않습니다.
+
+```bash
+uv sync --locked
+o2ctl mcp mount tossinvest --replace --cwd "$PWD" -- "$PWD/.venv/bin/tossinvest-mcp"
+o2ctl mcp status tossinvest
+```
+
+`--replace`는 기존 마운트에만 적용됩니다. 설정 파일의 `tossinvest`가 이미 이 체크아웃을
+가리킨다면 `o2ctl mcp reconnect tossinvest`로 다시 시작하세요. 다른 곳을 가리킨다면
+프로젝트의 `.omp/mcp.json`에서 해당 서버의 기존 설정을 유지하면서 `command`는 체크아웃의
+`.venv/bin/tossinvest-mcp` 절대 경로로, `cwd`는 체크아웃 루트로, `args`는 `[]`로 지정한 뒤
+현재 세션에서 `/mcp reload`를 실행하세요.
+
+연결 뒤에는 도구 목록에서 `getInvestorTradingRankings`, 섹터 조회 5종, `getTransactions`를
+확인하면 됩니다. 실제 API를 호출하거나 주문을 제출할 필요는 없습니다.
+
+### Claude Code: PyPI 배포판
+
+별도 체크아웃 없이 실행하는 예시입니다. `.env` 대신 등록 시 환경변수로 자격증명을 전달합니다.
 
 ```bash
 claude mcp add tossinvest \
@@ -111,23 +150,26 @@ claude mcp add tossinvest \
 
 주문 실행까지 쓰려면 `--env TOSS_ENABLE_TRADING=true`를 추가하세요.
 
-### 로컬 체크아웃 (개발용)
+## 실거래와 계좌는 어떻게 지정하나요?
 
-저장소를 클론해 수정하며 쓸 때. 자격증명은 `.env`로 설정합니다:
-
-```bash
-claude mcp add tossinvest -- uv --directory /path/to/tossinvest-mcp run tossinvest-mcp
-```
-
-## 거래 활성화
-
-기본은 안전하게 **읽기 전용**입니다. 주문 실행까지 쓰려면 `.env`에 추가하세요:
+기본 모드에는 조회 도구만 있습니다. 주문 실행까지 쓰려면 `.env`에 추가하세요:
 
 ```bash
 TOSS_ENABLE_TRADING=true
 ```
 
 AI가 직접 실주문을 낼 수 있으니 신뢰할 수 있는 환경에서만 켜세요.
+
+`createOrder`의 `body`에는 수량 주문용 `quantity`와 금액 주문용 `orderAmount` 중
+**정확히 하나**를 넣으세요. 둘 다 보내거나 둘 다 빼면 서버가 HTTP 요청 전에 거부합니다.
+
+계좌가 필요한 도구에서는 `TOSS_DEFAULT_ACCOUNT_SEQ`를 설정한 경우
+`X-Tossinvest-Account` 인자를 생략할 수 있습니다. 인자를 직접 지정하면 해당 호출에서만
+기본값보다 우선합니다. 기본 계좌가 없다면 이 인자는 필수입니다. 계좌 번호는 숫자로만
+구성된 문자열로 전달하세요. 기본 계좌 번호는 도구 스키마에 노출하지 않습니다.
+서버가 자체 관리하는 HTTP 클라이언트는 계좌가 필요한 요청에만 기본값을 적용합니다.
+`getPrices` 같은 공개 조회에는 기본 계좌를 보내지 않습니다. 외부 HTTP 클라이언트를
+주입하면 그 클라이언트에 설정된 공통 헤더는 변경하거나 제거하지 않습니다.
 
 ## 계산값과 입력 검증
 
@@ -251,7 +293,7 @@ SQLite를 공유하는 프로세스는 저장 직전에 조회 시작 시점의 
 동일 서버 객체를 재시작해도 도구들이 새 클라이언트를 사용하며, 서버 조립만으로는 연결을 만들지 않습니다.
 `build_server(client=...)`로 외부 클라이언트를 주입한 경우에는 호출자가 해당 클라이언트를 닫아야 합니다.
 
-## REST 요청 재시도
+## REST 요청이 실패하면 어떻게 되나요?
 
 응답 헤더뿐 아니라 JSON 본문 수신까지 한 번의 시도로 처리합니다. GET/HEAD/OPTIONS의
 네트워크·본문 수신 오류와 5xx는 설정된 횟수까지 재시도하지만, 주문 POST의 불확실한 실패는
@@ -263,6 +305,11 @@ SQLite를 공유하는 프로세스는 저장 직전에 조회 시작 시점의 
 `TOSS_REQUEST_TIMEOUT`은 각 HTTP I/O의 타임아웃이며 재시도 대기를 포함한 전체 실행 기한은 아닙니다.
 긴 서버 지정 대기 중에도 호출을 취소할 수 있습니다. 이 전송 계층은 본문을 버퍼링하는 REST 전용이며
 WebSocket이나 무한 스트림에는 사용하지 않습니다.
+
+재시도를 소진하면 429와 함께 확인 가능한 오류 코드·메시지·요청 식별자,
+`Retry-After` 및 `X-RateLimit-*` 한도 정보를 도구 오류로 반환합니다.
+OAuth 토큰 발급 오류는 별도로 표시하며, HTTP 상태·오류 코드·설명 등 안전한 정보만
+반환합니다. 자격증명·토큰·원본 요청 및 응답 본문은 노출하지 않습니다.
 
 ## 여러 MCP 서버에서 동일한 자격증명 사용
 

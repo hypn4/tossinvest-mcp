@@ -18,6 +18,7 @@ from collections.abc import AsyncGenerator
 
 import httpx2
 
+from tossinvest_mcp.api_errors import OAuthTokenError
 from tossinvest_mcp.token_cache import SharedTokenCache
 
 logger = logging.getLogger(__name__)
@@ -91,7 +92,12 @@ class ClientCredentialsAuth(httpx2.Auth):
                     "client_secret": self._client_secret,
                 },
             )
-            response.raise_for_status()
+            if not response.is_success:
+                raise OAuthTokenError(
+                    response,
+                    client_id=self._client_id,
+                    client_secret=self._client_secret,
+                )
             payload = response.json()
 
         token = payload.get("access_token") if isinstance(payload, dict) else None

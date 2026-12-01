@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "토스증권 Open API",
-    "version": "1.2.17",
+    "version": "1.2.31",
     "description": "토스증권 트레이딩 Open API 의 REST 스펙입니다. 실시간 체결·호가·본인 주문 이벤트 스트리밍은 REST 가 아닌 웹소켓 API(`wss://openapi-ws.tossinvest.com/ws/v1`)로 제공되며, 별도의 AsyncAPI 3.0 문서 (https://openapi.tossinvest.com/openapi-docs/latest/asyncapi.json)가 실시간 스펙의 source of truth 입니다."
   },
   "servers": [
@@ -41,12 +41,20 @@
       "description": "국내 주요 지수(코스피·코스닥)와 한국 국채 금리 시세, KRX 투자자별 매매대금을 조회하는 그룹입니다. 투자자별 매매대금은\n코스피·코스닥을 대상으로 개인·외국인·기관·기타법인 분류(기관 세부 분류 포함)의 매수·매도 거래대금을\n제공합니다. 계좌와 무관한 정보로 토큰만으로 호출 가능합니다.\n\n이 그룹의 모든 엔드포인트는 아래 **심볼 카탈로그**의 8종 심볼만 지원하며, 카탈로그에 없는 심볼은 400 `unsupported-symbol` 로 응답합니다.\n개별 종목(예: `005930`, `AAPL`)의 시세는 본 그룹이 아닌 Market Data 그룹(`GET /api/v1/prices`, `/candles`)을 사용하세요.\n\n#### 심볼 카탈로그\n\n| 심볼 | 명칭 | 자산 유형 | 표시 단위 | 비고 |\n|------|------|----------|----------|------|\n| `KOSPI` | 코스피 | `INDEX` | 포인트 | 투자자별 매매대금 지원 |\n| `KOSDAQ` | 코스닥 | `INDEX` | 포인트 | 투자자별 매매대금 지원 |\n| `KR_BOND_2Y` | 한국 국채 2년 | `BOND` | % | 수익률(금리), 예: `3.25` = 3.25% |\n| `KR_BOND_3Y` | 한국 국채 3년 | `BOND` | % | |\n| `KR_BOND_5Y` | 한국 국채 5년 | `BOND` | % | |\n| `KR_BOND_10Y` | 한국 국채 10년 | `BOND` | % | |\n| `KR_BOND_20Y` | 한국 국채 20년 | `BOND` | % | |\n| `KR_BOND_30Y` | 한국 국채 30년 | `BOND` | % | |\n\n> 캔들 차트(`/candles`)의 분봉(`1m`)은 지수(`KOSPI`·`KOSDAQ`)만 지원합니다. 국채(`KR_BOND_*`)는 일봉(`1d`)만 지원하며, 분봉 요청 시 400 `invalid-request` 로 응답합니다."
     },
     {
+      "name": "Sector",
+      "description": "토스증권 자체 산업 분류인 섹터의 목록·상세·구성 주식·관련 ETF·랭킹을 조회하는 그룹입니다. 섹터는 대분류(depth 0)·중분류(1)·소분류(2)의 계층 구조이며 한 종목이 여러 섹터에 속할 수 있습니다. 계좌와 무관한 정보로 토큰만으로 호출할 수 있습니다."
+    },
+    {
       "name": "Account",
       "description": "사용자 본인의 계좌 목록을 조회하는 그룹입니다. 해지·휴면 등을 제외한 정상 상태의 계좌만 반환하며, 계좌가 없으면 빈 배열을 응답합니다. 응답에 포함된 `accountSeq`는 보유 주식·주문·매수 가능 금액 등 계좌정보가  필요한 모든 API의 `X-Tossinvest-Account` 헤더 값으로 사용되므로, 다른 계좌 관련 API를 호출하기 전 가장 먼저 호출하는 진입점에 해당합니다."
     },
     {
       "name": "Asset",
       "description": "본인 계좌의 보유 자산 현황을 조회하는 그룹입니다. 종목별 보유 수량·매입가·평가금액·손익과 함께 계좌 전체의 합산 요약을 제공합니다. 국내(KR)·미국(US) 주식이 대상이며 해외 옵션·채권 등은 제외됩니다. 손익률은 원화(KRW) 환산 기준으로 계산됩니다. 호출 시 액세스 토큰과 `X-Tossinvest-Account` 헤더가 함께 필요합니다."
+    },
+    {
+      "name": "Transaction",
+      "description": "본인 계좌의 거래내역을 조회하는 그룹입니다. 매매, 입출금, 환전, 배당, 이자, 수수료, 증권 입출고가 대상이며, 국내(KR)와 미국(US)의 주식·옵션·채권 거래를 한 목록으로 제공합니다. 호출 시 액세스 토큰과 `X-Tossinvest-Account` 헤더가 함께 필요합니다."
     },
     {
       "name": "Order",
@@ -83,6 +91,13 @@
         "description": "OAuth 2.0 Client Credentials Grant 로 access token 을 발급합니다.\n\n- 요청 본문은 `application/x-www-form-urlencoded` 으로 전송합니다.\n- 발급된 token 은 다른 모든 API 의 `Authorization: Bearer {access_token}` 헤더에 사용합니다.\n- 응답 형식은 BFF 공통 envelope 이 아닌 OAuth2 표준 형식을 따릅니다.\n- refresh token 은 제공되지 않습니다. 만료 시 동일 엔드포인트로 재발급합니다.\n- client 당 유효한 access token 은 1 개입니다. 재발급 시 이전에 발급된 token 은 즉시 무효화됩니다.\n\n**Rate Limits Group**: `AUTH`\n",
         "operationId": "issueOAuth2Token",
         "security": [],
+        "x-codeSamples": [
+          {
+            "lang": "PowerShell",
+            "label": "PowerShell",
+            "source": "$body = @{\n  grant_type    = 'client_credentials'\n  client_id     = 'tsck_live_example-client-id'\n  client_secret = 's_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'\n}\n$response = Invoke-RestMethod -Uri 'https://openapi.tossinvest.com/oauth2/token' -Method Post -ContentType 'application/x-www-form-urlencoded' -Body $body\n$response.access_token\n"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -92,7 +107,7 @@
               },
               "example": {
                 "grant_type": "client_credentials",
-                "client_id": "c_01HXYZABCDEFG123456789",
+                "client_id": "tsck_live_example-client-id",
                 "client_secret": "s_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
               }
             }
@@ -115,25 +130,39 @@
             }
           },
           "400": {
-            "description": "잘못된 요청.\n필수 파라미터 누락, 지원하지 않는 grant_type 등.\n",
+            "description": "잘못된 요청.\n필수 파라미터(`grant_type`, `client_id`, `client_secret`) 누락, 자격증명 형식 오류, 지원하지 않는 grant_type 등.\n`error_description` 의 `OAuth 2.0 Parameter: {name}` 은 누락되거나 잘못된 파라미터 이름입니다.\n401 `invalid_client` 와 달리 자격증명 값이 아니라 요청 형식의 문제이므로, 값을 다시 복사하기 전에 요청 본문·헤더를 확인하세요.\n",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/OAuth2ErrorResponse"
                 },
                 "examples": {
-                  "invalidRequest": {
-                    "summary": "필수 파라미터 누락 / 형식 오류",
+                  "missingClientSecret": {
+                    "summary": "client_secret 누락 (빈 문자열 포함)",
                     "value": {
                       "error": "invalid_request",
-                      "error_description": "Required parameter is missing."
+                      "error_description": "OAuth 2.0 Parameter: client_secret"
+                    }
+                  },
+                  "missingGrantType": {
+                    "summary": "grant_type 누락 (본문을 form-urlencoded 가 아닌 형식으로 보낸 경우 포함)",
+                    "value": {
+                      "error": "invalid_request",
+                      "error_description": "OAuth 2.0 Parameter: grant_type"
+                    }
+                  },
+                  "malformedCredentials": {
+                    "summary": "자격증명 형식 오류 (Authorization Basic 헤더 형식 오류, client_id/client_secret 파라미터 중복 등)",
+                    "value": {
+                      "error": "invalid_request",
+                      "error_description": "Malformed client authentication: check Authorization header or client_id/client_secret/code_verifier parameters"
                     }
                   },
                   "unsupportedGrantType": {
                     "summary": "지원하지 않는 grant_type",
                     "value": {
                       "error": "unsupported_grant_type",
-                      "error_description": "Only client_credentials grant type is supported."
+                      "error_description": "OAuth 2.0 Parameter: grant_type"
                     }
                   }
                 }
@@ -3177,6 +3206,324 @@
         }
       }
     },
+    "/api/v1/rankings/investor-trading": {
+      "get": {
+        "tags": [
+          "Ranking"
+        ],
+        "summary": "투자자별 순매수·순매도 랭킹 조회",
+        "description": "국내(KR) 종목의 외국인·기관·개인 순매수 상위와 순매도 상위 종목을 한 번에 조회합니다.\n투자자별로 순매수(`netBuyRankings`)·순매도(`netSellRankings`) 목록을 거래액 순으로 최대 100위까지 제공합니다.\n\n- 대상은 국내(KR) 종목이며 ETF 를 포함합니다. 순매수·순매도 거래액은 KRX·NXT 통합 기준입니다.\n- 거래액은 원화(KRW) 정수이며 항상 양수입니다. `netBuyAmount` 는 매수 거래액에서 매도 거래액을, `netSellAmount` 는 매도 거래액에서 매수 거래액을 뺀 값입니다.\n- `count` 는 투자자별 순매수·순매도 목록에 각각 적용됩니다. 응답 항목 수는 `count` 보다 적을 수 있습니다.\n- 시세(현재가·등락률)는 포함하지 않습니다. 필요하면 응답의 `symbol` 로 `GET /api/v1/prices` 를 조회하세요.\n\n**데이터 적시성**: 최근 영업일 기준으로만 제공하며 과거 날짜는 조회할 수 없습니다.\n투자자마다 갱신 시점이 달라 `rankedAt` 이 서로 다를 수 있습니다.\n- 외국인·기관은 장중에 잠정치로 제공되고, 개인은 정규장 종료 후 제공됩니다. 정규장 종료 전까지 개인은 직전 영업일 기준입니다.\n- 정규장 종료 후에도 NXT 거래 반영으로 저녁(20시경)까지 값이 바뀔 수 있습니다.\n- 조회 시점에 따라 이전 시각 기준 데이터가 제공될 수 있으므로, 기준 시각은 `rankedAt` 으로 확인하세요.\n  데이터를 제공할 수 없는 경우 `rankedAt` 은 null 이며, 목록이 비어 있을 수 있습니다.\n\n**Rate Limits Group**: `RANKING`\n",
+        "operationId": "getInvestorTradingRankings",
+        "security": [
+          {
+            "oauth2ClientCredentials": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "count",
+            "in": "query",
+            "required": false,
+            "description": "목록별 조회 수 (최대 100). 투자자별 순매수·순매도 목록에 각각 적용되며, 응답 항목 수는 `count` 이하일 수 있습니다.",
+            "schema": {
+              "type": "integer",
+              "default": 100,
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "result": {
+                          "$ref": "#/components/schemas/InvestorTradingRankingResponse"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "examples": {
+                  "afterRegularSession": {
+                    "summary": "정규장 종료 후 (count=2)",
+                    "value": {
+                      "result": {
+                        "foreigner": {
+                          "rankedAt": "2026-10-20T15:41:19+09:00",
+                          "netBuyRankings": [
+                            {
+                              "rank": 1,
+                              "symbol": "005930",
+                              "currency": "KRW",
+                              "netBuyAmount": "386487682000"
+                            },
+                            {
+                              "rank": 2,
+                              "symbol": "402340",
+                              "currency": "KRW",
+                              "netBuyAmount": "43100000000"
+                            }
+                          ],
+                          "netSellRankings": [
+                            {
+                              "rank": 1,
+                              "symbol": "000660",
+                              "currency": "KRW",
+                              "netSellAmount": "391201805000"
+                            },
+                            {
+                              "rank": 2,
+                              "symbol": "009150",
+                              "currency": "KRW",
+                              "netSellAmount": "139536061500"
+                            }
+                          ]
+                        },
+                        "institution": {
+                          "rankedAt": "2026-10-20T15:37:30+09:00",
+                          "netBuyRankings": [
+                            {
+                              "rank": 1,
+                              "symbol": "353200",
+                              "currency": "KRW",
+                              "netBuyAmount": "29200000000"
+                            },
+                            {
+                              "rank": 2,
+                              "symbol": "068270",
+                              "currency": "KRW",
+                              "netBuyAmount": "28500000000"
+                            }
+                          ],
+                          "netSellRankings": [
+                            {
+                              "rank": 1,
+                              "symbol": "000660",
+                              "currency": "KRW",
+                              "netSellAmount": "93376868000"
+                            },
+                            {
+                              "rank": 2,
+                              "symbol": "005930",
+                              "currency": "KRW",
+                              "netSellAmount": "87898296000"
+                            }
+                          ]
+                        },
+                        "individual": {
+                          "rankedAt": "2026-10-20T15:41:19+09:00",
+                          "netBuyRankings": [
+                            {
+                              "rank": 1,
+                              "symbol": "005930",
+                              "currency": "KRW",
+                              "netBuyAmount": "189300000000"
+                            },
+                            {
+                              "rank": 2,
+                              "symbol": "233740",
+                              "currency": "KRW",
+                              "netBuyAmount": "79000000000"
+                            }
+                          ],
+                          "netSellRankings": [
+                            {
+                              "rank": 1,
+                              "symbol": "005380",
+                              "currency": "KRW",
+                              "netSellAmount": "41200000000"
+                            },
+                            {
+                              "rank": 2,
+                              "symbol": "034020",
+                              "currency": "KRW",
+                              "netSellAmount": "31500000000"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "duringRegularSession": {
+                    "summary": "정규장 중 (count=1) — 개인은 직전 영업일 기준",
+                    "value": {
+                      "result": {
+                        "foreigner": {
+                          "rankedAt": "2026-10-20T10:34:28+09:00",
+                          "netBuyRankings": [
+                            {
+                              "rank": 1,
+                              "symbol": "005930",
+                              "currency": "KRW",
+                              "netBuyAmount": "65951120500"
+                            }
+                          ],
+                          "netSellRankings": [
+                            {
+                              "rank": 1,
+                              "symbol": "000660",
+                              "currency": "KRW",
+                              "netSellAmount": "243714573500"
+                            }
+                          ]
+                        },
+                        "institution": {
+                          "rankedAt": "2026-10-20T10:00:00+09:00",
+                          "netBuyRankings": [
+                            {
+                              "rank": 1,
+                              "symbol": "105560",
+                              "currency": "KRW",
+                              "netBuyAmount": "2103023000"
+                            }
+                          ],
+                          "netSellRankings": [
+                            {
+                              "rank": 1,
+                              "symbol": "000660",
+                              "currency": "KRW",
+                              "netSellAmount": "93376868000"
+                            }
+                          ]
+                        },
+                        "individual": {
+                          "rankedAt": "2026-10-19T20:17:53+09:00",
+                          "netBuyRankings": [
+                            {
+                              "rank": 1,
+                              "symbol": "122630",
+                              "currency": "KRW",
+                              "netBuyAmount": "86500000000"
+                            }
+                          ],
+                          "netSellRankings": [
+                            {
+                              "rank": 1,
+                              "symbol": "005930",
+                              "currency": "KRW",
+                              "netSellAmount": "120400000000"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "rankedAtUnavailable": {
+                    "summary": "데이터를 제공할 수 없는 투자자 (기관, count=1)",
+                    "value": {
+                      "result": {
+                        "foreigner": {
+                          "rankedAt": "2026-10-20T15:41:19+09:00",
+                          "netBuyRankings": [
+                            {
+                              "rank": 1,
+                              "symbol": "005930",
+                              "currency": "KRW",
+                              "netBuyAmount": "386487682000"
+                            }
+                          ],
+                          "netSellRankings": [
+                            {
+                              "rank": 1,
+                              "symbol": "000660",
+                              "currency": "KRW",
+                              "netSellAmount": "391201805000"
+                            }
+                          ]
+                        },
+                        "institution": {
+                          "rankedAt": null,
+                          "netBuyRankings": [],
+                          "netSellRankings": []
+                        },
+                        "individual": {
+                          "rankedAt": "2026-10-20T15:41:19+09:00",
+                          "netBuyRankings": [
+                            {
+                              "rank": 1,
+                              "symbol": "005930",
+                              "currency": "KRW",
+                              "netBuyAmount": "189300000000"
+                            }
+                          ],
+                          "netSellRankings": [
+                            {
+                              "rank": 1,
+                              "symbol": "005380",
+                              "currency": "KRW",
+                              "netSellAmount": "41200000000"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "잘못된 요청",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "invalidCount": {
+                    "summary": "count 가 허용 범위(1~100)를 벗어남",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청이 올바르지 않습니다.",
+                        "data": {
+                          "field": "count",
+                          "constraint": {
+                            "min": 1,
+                            "max": 100
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "countTypeMismatch": {
+                    "summary": "count 가 정수가 아님",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청 필드가 올바르지 않습니다.",
+                        "data": {
+                          "field": "count",
+                          "rule": "typeMismatch"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitExceeded"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorRanking"
+          }
+        }
+      }
+    },
     "/api/v1/market-indicators/prices": {
       "get": {
         "tags": [
@@ -3828,6 +4175,818 @@
         }
       }
     },
+    "/api/v1/sectors": {
+      "get": {
+        "tags": [
+          "Sector"
+        ],
+        "summary": "섹터 목록 조회",
+        "description": "토스증권 섹터 분류 전체를 계층 정보와 함께 한 번에 반환합니다.\n\n- 섹터는 토스증권 자체 산업 분류로, 한 종목이 여러 섹터에 속할 수 있습니다.\n- `depth` 0 = 대분류, 1 = 중분류, 2 = 소분류이며, `parentSectorId` 로 상위 섹터를 따라가면 전체 계층을 만들 수 있습니다.\n- 정렬은 `depth` 오름차순, 같은 depth 안에서는 `sectorId` 오름차순(숫자 기준)입니다.\n- 자주 바뀌지 않으므로 하루 한 번만 조회해 저장해 두고 쓰는 것을 권장합니다. 다른 섹터 API 의 `sectorId` 입력값은 이 목록에서 확인합니다.\n\n**Rate Limits Group**: `SECTOR`\n",
+        "operationId": "listSectors",
+        "security": [
+          {
+            "oauth2ClientCredentials": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "result": {
+                          "$ref": "#/components/schemas/SectorsResponse"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "examples": {
+                  "sectors": {
+                    "summary": "섹터 목록 (계층 포함)",
+                    "value": {
+                      "result": {
+                        "sectors": [
+                          {
+                            "sectorId": "10",
+                            "name": "IT 하드웨어",
+                            "depth": 0,
+                            "parentSectorId": null
+                          },
+                          {
+                            "sectorId": "42",
+                            "name": "스마트폰 부품",
+                            "depth": 1,
+                            "parentSectorId": "10"
+                          },
+                          {
+                            "sectorId": "100",
+                            "name": "반도체",
+                            "depth": 1,
+                            "parentSectorId": "10"
+                          },
+                          {
+                            "sectorId": "103",
+                            "name": "스마트폰 카메라",
+                            "depth": 2,
+                            "parentSectorId": "42"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitExceeded"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorSector"
+          }
+        }
+      }
+    },
+    "/api/v1/sectors/rankings": {
+      "get": {
+        "tags": [
+          "Sector"
+        ],
+        "summary": "섹터 랭킹 조회",
+        "description": "지정한 시장(`marketCountry`) · 기간(`duration`) · 기준(`type`)의 섹터 랭킹을 조회합니다. 상위 100위까지 한 번에 제공합니다.\n\n- 대상은 대분류(`depth` 0)와 중분류(`depth` 1) 섹터이며, 소분류(`depth` 2)는 포함되지 않습니다.\n- 소속 종목이 너무 적거나 해당 시장·기간의 데이터가 없는 섹터는 랭킹에 나타나지 않습니다.\n- `TOP_GAINERS` 는 `changeRate`, `MARKET_TRADING_AMOUNT` 는 `tradingAmount` 가 랭킹 기준값입니다. `tradingAmount` · `marketCapitalization` 은 데이터가 없으면 null 이고, `changeRate` 는 항상 값이 있습니다.\n- 금액은 US 도 원화(KRW) 환산값이며 통화는 각 항목의 `currency` 로 표기됩니다.\n- 응답 항목 수는 100건보다 적을 수 있고, 데이터가 없는 조합은 에러가 아닌 빈 `rankings` 배열로 응답합니다.\n\n**Rate Limits Group**: `SECTOR_RANKING`\n",
+        "operationId": "getSectorRankings",
+        "security": [
+          {
+            "oauth2ClientCredentials": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "type",
+            "in": "query",
+            "required": true,
+            "description": "랭킹 종류.\n- `TOP_GAINERS`: 급상승 (기간 등락률 상위)\n- `MARKET_TRADING_AMOUNT`: 시장 거래대금 상위\n",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "TOP_GAINERS",
+                "MARKET_TRADING_AMOUNT"
+              ]
+            }
+          },
+          {
+            "name": "marketCountry",
+            "in": "query",
+            "required": true,
+            "description": "조회 시장",
+            "schema": {
+              "$ref": "#/components/schemas/MarketCountry"
+            }
+          },
+          {
+            "name": "duration",
+            "in": "query",
+            "required": true,
+            "description": "랭킹 산정 기간. 모든 기간은 거래일 기준입니다.\n- `1d`: 1일\n- `1w`: 1주\n- `1mo`: 1개월\n- `3mo`: 3개월\n- `6mo`: 6개월\n- `1y`: 1년\n",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1d",
+                "1w",
+                "1mo",
+                "3mo",
+                "6mo",
+                "1y"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "result": {
+                          "$ref": "#/components/schemas/SectorRankingResponse"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "examples": {
+                  "topGainers": {
+                    "summary": "급상승 (KR / 1d) — 2위는 거래대금 데이터 없음",
+                    "value": {
+                      "result": {
+                        "rankings": [
+                          {
+                            "rank": 1,
+                            "sectorId": "100",
+                            "name": "반도체",
+                            "changeRate": "0.0179",
+                            "tradingAmount": "2411000000000",
+                            "marketCapitalization": "612000000000000",
+                            "currency": "KRW"
+                          },
+                          {
+                            "rank": 2,
+                            "sectorId": "42",
+                            "name": "스마트폰 부품",
+                            "changeRate": "0.0123",
+                            "tradingAmount": null,
+                            "marketCapitalization": "9800000000000",
+                            "currency": "KRW"
+                          },
+                          {
+                            "rank": 3,
+                            "sectorId": "10",
+                            "name": "IT 하드웨어",
+                            "changeRate": "0.0098",
+                            "tradingAmount": "3105000000000",
+                            "marketCapitalization": "998000000000000",
+                            "currency": "KRW"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "marketTradingAmount": {
+                    "summary": "시장 거래대금 상위 (US / 1w) — 금액은 원화 환산값",
+                    "value": {
+                      "result": {
+                        "rankings": [
+                          {
+                            "rank": 1,
+                            "sectorId": "100",
+                            "name": "반도체",
+                            "changeRate": "0.0412",
+                            "tradingAmount": "184200000000000",
+                            "marketCapitalization": "9120000000000000",
+                            "currency": "KRW"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "emptyRankings": {
+                    "summary": "데이터 없음 (빈 배열)",
+                    "value": {
+                      "result": {
+                        "rankings": []
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "잘못된 요청",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "unsupportedType": {
+                    "summary": "지원하지 않는 type 값",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청이 올바르지 않습니다.",
+                        "data": {
+                          "field": "type",
+                          "allowedValues": [
+                            "TOP_GAINERS",
+                            "MARKET_TRADING_AMOUNT"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "unsupportedMarketCountry": {
+                    "summary": "지원하지 않는 marketCountry 값",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청이 올바르지 않습니다.",
+                        "data": {
+                          "field": "marketCountry",
+                          "allowedValues": [
+                            "KR",
+                            "US"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "unsupportedDuration": {
+                    "summary": "지원하지 않는 duration 값",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청이 올바르지 않습니다.",
+                        "data": {
+                          "field": "duration",
+                          "allowedValues": [
+                            "1d",
+                            "1w",
+                            "1mo",
+                            "3mo",
+                            "6mo",
+                            "1y"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "missingRequiredParameter": {
+                    "summary": "필수 파라미터 누락 (type · marketCountry · duration 동일 형식)",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청 필드가 올바르지 않습니다.",
+                        "data": {
+                          "field": "type"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitExceeded"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorSector"
+          }
+        }
+      }
+    },
+    "/api/v1/sectors/{sectorId}": {
+      "get": {
+        "tags": [
+          "Sector"
+        ],
+        "summary": "섹터 상세 조회",
+        "description": "섹터의 기본 정보(이름 · 계층 · 한 줄 요약)와 지정한 시장(`marketCountry`) 기준 기간별 등락률을 조회합니다.\n\n- 기본 정보는 시장과 무관하며, `performance.changeRates` 만 `marketCountry` 기준입니다.\n- `changeRates` 는 `duration` 순서(`1d` → `1y`)로 항상 6건이며, 데이터가 없는 기간은 `changeRate` 가 null 입니다 (예: 해당 시장에 구성 종목이 없는 섹터).\n- 등락률은 소수비율입니다.\n- 목록(`GET /api/v1/sectors`)에 없는 `sectorId` 는 404 `sector-not-found` 로 응답합니다.\n\n**Rate Limits Group**: `SECTOR`\n",
+        "operationId": "getSector",
+        "security": [
+          {
+            "oauth2ClientCredentials": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sectorId",
+            "in": "path",
+            "required": true,
+            "description": "섹터 식별자. `GET /api/v1/sectors` 응답의 `sectorId` 값을 사용합니다.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,40}$"
+            },
+            "example": "100"
+          },
+          {
+            "name": "marketCountry",
+            "in": "query",
+            "required": true,
+            "description": "등락률(`performance`)의 기준 시장",
+            "schema": {
+              "$ref": "#/components/schemas/MarketCountry"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "result": {
+                          "$ref": "#/components/schemas/SectorDetailResponse"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "examples": {
+                  "sector": {
+                    "summary": "섹터 상세 (KR) — 6개월 등락률은 데이터 없음",
+                    "value": {
+                      "result": {
+                        "sectorId": "100",
+                        "name": "반도체",
+                        "depth": 1,
+                        "parentSectorId": "10",
+                        "summary": "반도체 설계·제조 전문 회사들",
+                        "performance": {
+                          "changeRates": [
+                            {
+                              "duration": "1d",
+                              "changeRate": "0.0179"
+                            },
+                            {
+                              "duration": "1w",
+                              "changeRate": "0.0412"
+                            },
+                            {
+                              "duration": "1mo",
+                              "changeRate": "-0.0231"
+                            },
+                            {
+                              "duration": "3mo",
+                              "changeRate": "0.1188"
+                            },
+                            {
+                              "duration": "6mo",
+                              "changeRate": null
+                            },
+                            {
+                              "duration": "1y",
+                              "changeRate": "0.3542"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "잘못된 요청",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "unsupportedMarketCountry": {
+                    "summary": "지원하지 않는 marketCountry 값",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청이 올바르지 않습니다.",
+                        "data": {
+                          "field": "marketCountry",
+                          "allowedValues": [
+                            "KR",
+                            "US"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "missingMarketCountry": {
+                    "summary": "필수 파라미터 marketCountry 누락",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청 필드가 올바르지 않습니다.",
+                        "data": {
+                          "field": "marketCountry"
+                        }
+                      }
+                    }
+                  },
+                  "invalidSectorId": {
+                    "summary": "sectorId 형식 위반",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청 필드가 올바르지 않습니다.",
+                        "data": {
+                          "field": "sectorId",
+                          "rule": "Pattern",
+                          "pattern": "^[A-Za-z0-9_-]{1,40}$"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/SectorNotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitExceeded"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorSector"
+          }
+        }
+      }
+    },
+    "/api/v1/sectors/{sectorId}/stocks": {
+      "get": {
+        "tags": [
+          "Sector"
+        ],
+        "summary": "섹터 구성 주식 조회",
+        "description": "섹터(하위 섹터 포함)에 속한 보통주 전체를 지정한 시장(`marketCountry`) 기준으로 시가총액 내림차순 반환합니다.\n\n- `volume` · `tradingAmount` 는 당일 누적값이며, 시세가 없는 종목은 null 입니다.\n- 금액은 US 종목도 원화(KRW) 환산값이며 통화는 각 항목의 `currency` 로 표기됩니다.\n- 상장폐지된 종목은 제외됩니다.\n- 목록(`GET /api/v1/sectors`)에 없는 `sectorId` 는 404 `sector-not-found` 로 응답합니다.\n\n**Rate Limits Group**: `SECTOR`\n",
+        "operationId": "getSectorStocks",
+        "security": [
+          {
+            "oauth2ClientCredentials": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sectorId",
+            "in": "path",
+            "required": true,
+            "description": "섹터 식별자. `GET /api/v1/sectors` 응답의 `sectorId` 값을 사용합니다. 하위 섹터의 종목을 포함합니다.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,40}$"
+            },
+            "example": "100"
+          },
+          {
+            "name": "marketCountry",
+            "in": "query",
+            "required": true,
+            "description": "조회 시장",
+            "schema": {
+              "$ref": "#/components/schemas/MarketCountry"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "result": {
+                          "$ref": "#/components/schemas/SectorStocksResponse"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "examples": {
+                  "krStocks": {
+                    "summary": "구성 주식 (KR)",
+                    "value": {
+                      "result": {
+                        "stocks": [
+                          {
+                            "symbol": "005930",
+                            "name": "삼성전자",
+                            "volume": "18432100",
+                            "tradingAmount": "1041436650000",
+                            "marketCapitalization": "388035900000000",
+                            "currency": "KRW"
+                          },
+                          {
+                            "symbol": "000660",
+                            "name": "SK하이닉스",
+                            "volume": "4821300",
+                            "tradingAmount": "927910250000",
+                            "marketCapitalization": "140150000000000",
+                            "currency": "KRW"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "usStocks": {
+                    "summary": "구성 주식 (US) — 금액은 원화 환산값, 통화는 currency 로 표기",
+                    "value": {
+                      "result": {
+                        "stocks": [
+                          {
+                            "symbol": "NVDA",
+                            "name": "엔비디아",
+                            "volume": "182400500",
+                            "tradingAmount": "31204500000000",
+                            "marketCapitalization": "4703000000000000",
+                            "currency": "KRW"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "emptyStocks": {
+                    "summary": "해당 시장에 구성 주식 없음 (빈 배열)",
+                    "value": {
+                      "result": {
+                        "stocks": []
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "잘못된 요청",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "unsupportedMarketCountry": {
+                    "summary": "지원하지 않는 marketCountry 값",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청이 올바르지 않습니다.",
+                        "data": {
+                          "field": "marketCountry",
+                          "allowedValues": [
+                            "KR",
+                            "US"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "missingMarketCountry": {
+                    "summary": "필수 파라미터 marketCountry 누락",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청 필드가 올바르지 않습니다.",
+                        "data": {
+                          "field": "marketCountry"
+                        }
+                      }
+                    }
+                  },
+                  "invalidSectorId": {
+                    "summary": "sectorId 형식 위반",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청 필드가 올바르지 않습니다.",
+                        "data": {
+                          "field": "sectorId",
+                          "rule": "Pattern",
+                          "pattern": "^[A-Za-z0-9_-]{1,40}$"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/SectorNotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitExceeded"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorSector"
+          }
+        }
+      }
+    },
+    "/api/v1/sectors/{sectorId}/etfs": {
+      "get": {
+        "tags": [
+          "Sector"
+        ],
+        "summary": "섹터 관련 ETF 조회",
+        "description": "이 섹터로 분류된 ETF 전체를 지정한 시장(`marketCountry`) 기준으로 반환합니다 (하위 섹터 미포함).\n\n- 직전 분기 시가총액이 큰 순서이며, 시가총액 정보가 없는 ETF 는 뒤에 옵니다.\n- 심볼과 이름만 제공합니다. 시세는 `GET /api/v1/prices`, 종목 기본 정보는 `GET /api/v1/stocks` 를 사용하세요.\n- 상장폐지된 ETF 는 제외됩니다.\n- 목록(`GET /api/v1/sectors`)에 없는 `sectorId` 는 404 `sector-not-found` 로 응답합니다.\n\n**Rate Limits Group**: `SECTOR`\n",
+        "operationId": "getSectorEtfs",
+        "security": [
+          {
+            "oauth2ClientCredentials": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sectorId",
+            "in": "path",
+            "required": true,
+            "description": "섹터 식별자. `GET /api/v1/sectors` 응답의 `sectorId` 값을 사용합니다. 하위 섹터는 포함하지 않습니다.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,40}$"
+            },
+            "example": "100"
+          },
+          {
+            "name": "marketCountry",
+            "in": "query",
+            "required": true,
+            "description": "조회 시장 (KR = 국내 상장 ETF, US = 미국 상장 ETF)",
+            "schema": {
+              "$ref": "#/components/schemas/MarketCountry"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "result": {
+                          "$ref": "#/components/schemas/SectorEtfsResponse"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "examples": {
+                  "krEtfs": {
+                    "summary": "관련 ETF (KR)",
+                    "value": {
+                      "result": {
+                        "etfs": [
+                          {
+                            "symbol": "091160",
+                            "name": "KODEX 반도체"
+                          },
+                          {
+                            "symbol": "396500",
+                            "name": "TIGER Fn반도체TOP10"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "emptyEtfs": {
+                    "summary": "해당 시장에 관련 ETF 없음 (빈 배열)",
+                    "value": {
+                      "result": {
+                        "etfs": []
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "잘못된 요청",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "unsupportedMarketCountry": {
+                    "summary": "지원하지 않는 marketCountry 값",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청이 올바르지 않습니다.",
+                        "data": {
+                          "field": "marketCountry",
+                          "allowedValues": [
+                            "KR",
+                            "US"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "missingMarketCountry": {
+                    "summary": "필수 파라미터 marketCountry 누락",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청 필드가 올바르지 않습니다.",
+                        "data": {
+                          "field": "marketCountry"
+                        }
+                      }
+                    }
+                  },
+                  "invalidSectorId": {
+                    "summary": "sectorId 형식 위반",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청 필드가 올바르지 않습니다.",
+                        "data": {
+                          "field": "sectorId",
+                          "rule": "Pattern",
+                          "pattern": "^[A-Za-z0-9_-]{1,40}$"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/SectorNotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitExceeded"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorSector"
+          }
+        }
+      }
+    },
     "/api/v1/accounts": {
       "get": {
         "tags": [
@@ -4289,6 +5448,701 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalErrorAsset"
+          }
+        }
+      }
+    },
+    "/api/v1/transactions": {
+      "get": {
+        "tags": [
+          "Transaction"
+        ],
+        "summary": "거래내역 조회",
+        "description": "계좌의 거래내역을 조회합니다. 매매, 입출금, 환전, 배당, 이자, 수수료, 증권 입출고가 대상이며 국내(KR)와 미국(US)을 한 목록으로 반환합니다.\n옵션·채권 거래도 같은 거래 유형으로 포함되며, 상품 구분은 `assetClass` 로 합니다.\n\n조회 조건에 맞는 미결제 내역을 먼저 보여주고, 이어서 결제 완료 내역을 보여줍니다. 각 그룹 안에서는 다음 시각이 최신인 순서로 정렬합니다.\n- 미결제: 국내주식은 합산된 내역의 첫 체결시각, 미국 주식은 주문시각, 미국 옵션·채권은 체결시각\n- 결제 완료: 거래 처리시각. 매매는 결제 처리시각이며, 주문·체결시각과 다릅니다.\n\n### 상품별 거래내역 제공 단위\n\n| 상품 | 미결제 | 결제 완료 |\n|---|---|---|\n| 국내주식 | 같은 주문일·종목·매매방향의 체결 내역을 합산 | 체결가 등 결제 기준이 같은 내역을 합산. 미결제와 합산 기준이 다름 |\n| 미국 주식 | 주문별 체결 내역을 합산 | 주문별 체결 내역을 합산 |\n| 미국 옵션·채권 | 체결별 | 체결별 |\n\n국내주식은 미결제 한 건이 결제 후 여러 건의 결제 내역으로 바뀔 수 있습니다.\n날짜 필터는 결제일 기준이며 미결제는 예상 결제일에 적용됩니다. `to`가 오늘이면 예상 결제일이 미래인 미결제는 제외됩니다.\n미결제까지 조회하려면 `to`를 생략하거나 예상 결제일까지 지정하세요.\n거래내역에 해당하는 주문의 식별자는 제공하지 않습니다.\n\n응답 예시는 형식과 필드 의미를 설명하기 위한 가상 거래이며, 실제 체결 가격·수수료율·세율·환율을 나타내지 않습니다.\n\n**Rate Limits Group**: `TRANSACTION`\n",
+        "operationId": "getTransactions",
+        "security": [
+          {
+            "oauth2ClientCredentials": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountSeq"
+          },
+          {
+            "name": "transactionTypes",
+            "in": "query",
+            "required": false,
+            "description": "거래 유형 필터. 콤마(`,`)로 구분해 여러 값을 넣을 수 있으며 OR 조건입니다.\n지원하지 않는 값이 있으면 400 (`invalid-request`).\n생략하거나 빈 목록(`transactionTypes=`)이면 전체 유형을 조회합니다. 목록 중간의 빈 값(`BUY,,SELL`)은 허용하지 않습니다.\n예: `transactionTypes=BUY,SELL` 은 매수·매도 내역을 조회합니다.\n\n- `BUY`: 매수\n- `SELL`: 매도\n- `SECURITIES_TRANSFER_IN`: 증권 입고 (타사 이관, 주식배당 등)\n- `SECURITIES_TRANSFER_OUT`: 증권 출고 (타사 이관, 옵션 만기 청산 등)\n- `DEPOSIT`: 현금 입금 (은행 이체, 채권 만기 원리금 등)\n- `WITHDRAWAL`: 현금 출금 (은행 이체, 채권 이자 세금 등)\n- `EXCHANGE_IN`: 환전으로 받은 통화의 입금\n- `EXCHANGE_OUT`: 환전으로 낸 통화의 출금\n- `DIVIDEND`: 배당금 입금\n- `INTEREST`: 이자 입금 (예탁금이용료, 채권 이자)\n- `FEE`: 수수료 출금(외화보관수수료 등). 매매 수수료는 별도 거래가 아닌 매매 거래의 `commission`에 포함됩니다.\n",
+            "style": "form",
+            "explode": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "BUY",
+                  "SELL",
+                  "SECURITIES_TRANSFER_IN",
+                  "SECURITIES_TRANSFER_OUT",
+                  "DEPOSIT",
+                  "WITHDRAWAL",
+                  "EXCHANGE_IN",
+                  "EXCHANGE_OUT",
+                  "DIVIDEND",
+                  "INTEREST",
+                  "FEE"
+                ]
+              },
+              "example": [
+                "BUY",
+                "SELL"
+              ]
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "조회 시작일 (inclusive, KST 기준). 결제일(`settlementDate`) 기준. 미지정 시 하한 없음.\n`from`이 `to`보다 늦으면 400 (`invalid-request`).\n",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-09-01"
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "조회 종료일 (inclusive, KST 기준). 결제일(`settlementDate`) 기준. 미결제는 예상 결제일로 조회합니다. 미래 날짜도 허용합니다.\n예: 9/29 에 매수해 10/1 에 결제된 거래는 `to=2026-09-30` 조회에 나오지 않습니다.\n미지정 시 상한 없음 (미결제 거래 포함).\n",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "example": "2026-09-30"
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "페이지네이션 커서. 직전 응답의 `nextCursor` 값을 그대로 넣습니다. 미지정 시 첫 페이지.\n커서 오류로 400 (`invalid-request`)을 받으면 커서를 생략하고 첫 페이지부터 다시 조회하세요.\n커서는 해석하거나 직접 생성하지 마세요. 문서의 커서 값은 설명용 가상 값이므로 실제 요청에 사용할 수 없습니다.\n계좌 또는 필터(`transactionTypes`·`from`·`to`)를 바꿀 때는 `cursor` 를 빼고 첫 페이지부터 요청해야 합니다.\n",
+            "schema": {
+              "type": "string"
+            },
+            "examples": {
+              "default": {
+                "value": "D_Db56Cn9XadbOqBlwMKiiQbyDDRNM8KICIwZjRiXFNQedvrqps-NTYE_5cmoP6L",
+                "x-disabled": true
+              }
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "페이지 최대 크기 (기본 20, 최대 100). 범위 밖이면 400 (`invalid-request`). 반환 건수가 limit보다 적어도 다음 페이지가 있을 수 있으므로 hasNext를 확인하세요.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ApiResponse"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "result": {
+                          "$ref": "#/components/schemas/PaginatedTransactionResponse"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "examples": {
+                  "trades": {
+                    "summary": "결제 완료 매매 (주식 · 옵션 · 채권)",
+                    "value": {
+                      "result": {
+                        "transactions": [
+                          {
+                            "transactionType": "BUY",
+                            "marketCountry": "US",
+                            "currency": "USD",
+                            "symbol": "AAPL",
+                            "assetClass": "STOCK",
+                            "isinCode": "US0378331005",
+                            "quantity": "3",
+                            "filledPrice": "189.12",
+                            "amount": "567.36",
+                            "commission": "0.57",
+                            "tax": "0",
+                            "netAmount": "567.93",
+                            "exchangeRate": "1386",
+                            "settlementDate": "2026-10-01",
+                            "settled": true,
+                            "transactionTime": "2026-10-01T06:30:00+09:00",
+                            "isCancellation": false
+                          },
+                          {
+                            "transactionType": "SELL",
+                            "marketCountry": "KR",
+                            "currency": "KRW",
+                            "symbol": "005930",
+                            "assetClass": "STOCK",
+                            "isinCode": "KR7005930003",
+                            "quantity": "10",
+                            "filledPrice": "71000",
+                            "amount": "710000",
+                            "commission": "1420",
+                            "tax": "1420",
+                            "netAmount": "707160",
+                            "exchangeRate": null,
+                            "settlementDate": "2026-09-30",
+                            "settled": true,
+                            "transactionTime": "2026-09-30T06:30:00+09:00",
+                            "isCancellation": false
+                          },
+                          {
+                            "transactionType": "SELL",
+                            "marketCountry": "US",
+                            "currency": "USD",
+                            "symbol": "AAPL261218C00150000",
+                            "assetClass": "OPTION",
+                            "isinCode": null,
+                            "quantity": "2",
+                            "filledPrice": "1.35",
+                            "amount": "270",
+                            "commission": "0.27",
+                            "tax": "0",
+                            "netAmount": "269.73",
+                            "exchangeRate": "1386",
+                            "settlementDate": "2026-09-17",
+                            "settled": true,
+                            "transactionTime": "2026-09-17T06:30:00+09:00",
+                            "isCancellation": false
+                          },
+                          {
+                            "transactionType": "BUY",
+                            "marketCountry": "KR",
+                            "currency": "KRW",
+                            "symbol": "005930",
+                            "assetClass": "STOCK",
+                            "isinCode": "KR7005930003",
+                            "quantity": "10",
+                            "filledPrice": "70000",
+                            "amount": "700000",
+                            "commission": "1400",
+                            "tax": "0",
+                            "netAmount": "701400",
+                            "exchangeRate": null,
+                            "settlementDate": "2026-09-15",
+                            "settled": true,
+                            "transactionTime": "2026-09-15T06:30:00+09:00",
+                            "isCancellation": false
+                          },
+                          {
+                            "transactionType": "BUY",
+                            "marketCountry": "US",
+                            "currency": "USD",
+                            "symbol": null,
+                            "assetClass": "BOND",
+                            "isinCode": "US912810TV08",
+                            "quantity": "1",
+                            "filledPrice": "985",
+                            "amount": "985",
+                            "commission": "0",
+                            "tax": "0",
+                            "netAmount": "985",
+                            "exchangeRate": "1382.1",
+                            "settlementDate": "2026-09-02",
+                            "settled": true,
+                            "transactionTime": "2026-09-02T06:30:00+09:00",
+                            "isCancellation": false
+                          }
+                        ],
+                        "nextCursor": "D_Db56Cn9XadbOqBlwMKiiQbyDDRNM8KICIwZjRiXFNQedvrqps-NTYE_5cmoP6L",
+                        "hasNext": true
+                      }
+                    }
+                  },
+                  "unsettledAndSettled": {
+                    "summary": "미결제 우선 조회 (미국 주식 미결제 단가는 null)",
+                    "value": {
+                      "result": {
+                        "transactions": [
+                          {
+                            "transactionType": "BUY",
+                            "marketCountry": "US",
+                            "currency": "USD",
+                            "symbol": "AAPL",
+                            "assetClass": "STOCK",
+                            "isinCode": "US0378331005",
+                            "quantity": "3",
+                            "filledPrice": null,
+                            "amount": "567.36",
+                            "commission": "0.57",
+                            "tax": "0",
+                            "netAmount": "567.93",
+                            "exchangeRate": null,
+                            "settlementDate": "2026-10-02",
+                            "settled": false,
+                            "transactionTime": null,
+                            "isCancellation": false
+                          },
+                          {
+                            "transactionType": "BUY",
+                            "marketCountry": "US",
+                            "currency": "USD",
+                            "symbol": "AAPL",
+                            "assetClass": "STOCK",
+                            "isinCode": "US0378331005",
+                            "quantity": "3",
+                            "filledPrice": "189.12",
+                            "amount": "567.36",
+                            "commission": "0.57",
+                            "tax": "0",
+                            "netAmount": "567.93",
+                            "exchangeRate": null,
+                            "settlementDate": "2026-10-01",
+                            "settled": true,
+                            "transactionTime": "2026-10-01T06:30:00+09:00",
+                            "isCancellation": false
+                          }
+                        ],
+                        "nextCursor": null,
+                        "hasNext": false
+                      }
+                    }
+                  },
+                  "cash": {
+                    "summary": "입출금 · 환전 · 수수료",
+                    "value": {
+                      "result": {
+                        "transactions": [
+                          {
+                            "transactionType": "WITHDRAWAL",
+                            "marketCountry": "KR",
+                            "currency": "KRW",
+                            "symbol": null,
+                            "assetClass": null,
+                            "isinCode": null,
+                            "quantity": null,
+                            "filledPrice": null,
+                            "amount": "500000",
+                            "commission": "0",
+                            "tax": "0",
+                            "netAmount": "500000",
+                            "exchangeRate": null,
+                            "settlementDate": "2026-09-20",
+                            "settled": true,
+                            "transactionTime": "2026-09-20T06:30:00+09:00",
+                            "isCancellation": false
+                          },
+                          {
+                            "transactionType": "DEPOSIT",
+                            "marketCountry": "US",
+                            "currency": "USD",
+                            "symbol": null,
+                            "assetClass": "BOND",
+                            "isinCode": "US912810TV08",
+                            "quantity": null,
+                            "filledPrice": null,
+                            "amount": "1000",
+                            "commission": "0",
+                            "tax": "0",
+                            "netAmount": "1000",
+                            "exchangeRate": "1385.2",
+                            "settlementDate": "2026-09-16",
+                            "settled": true,
+                            "transactionTime": "2026-09-16T06:30:00+09:00",
+                            "isCancellation": false
+                          },
+                          {
+                            "transactionType": "EXCHANGE_IN",
+                            "marketCountry": "US",
+                            "currency": "USD",
+                            "symbol": null,
+                            "assetClass": null,
+                            "isinCode": null,
+                            "quantity": null,
+                            "filledPrice": null,
+                            "amount": "1000",
+                            "commission": "0",
+                            "tax": "0",
+                            "netAmount": "1000",
+                            "exchangeRate": "1385.2",
+                            "settlementDate": "2026-09-16",
+                            "settled": true,
+                            "transactionTime": "2026-09-16T06:30:00+09:00",
+                            "isCancellation": false
+                          },
+                          {
+                            "transactionType": "EXCHANGE_OUT",
+                            "marketCountry": "KR",
+                            "currency": "KRW",
+                            "symbol": null,
+                            "assetClass": null,
+                            "isinCode": null,
+                            "quantity": null,
+                            "filledPrice": null,
+                            "amount": "1385200",
+                            "commission": "0",
+                            "tax": "0",
+                            "netAmount": "1385200",
+                            "exchangeRate": null,
+                            "settlementDate": "2026-09-16",
+                            "settled": true,
+                            "transactionTime": "2026-09-16T06:30:00+09:00",
+                            "isCancellation": false
+                          },
+                          {
+                            "transactionType": "WITHDRAWAL",
+                            "marketCountry": "KR",
+                            "currency": "KRW",
+                            "symbol": null,
+                            "assetClass": "BOND",
+                            "isinCode": "KR103501GA34",
+                            "quantity": null,
+                            "filledPrice": null,
+                            "amount": "180",
+                            "commission": "0",
+                            "tax": "180",
+                            "netAmount": "180",
+                            "exchangeRate": null,
+                            "settlementDate": "2026-09-14",
+                            "settled": true,
+                            "transactionTime": "2026-09-14T06:30:00+09:00",
+                            "isCancellation": false
+                          },
+                          {
+                            "transactionType": "FEE",
+                            "marketCountry": "US",
+                            "currency": "USD",
+                            "symbol": null,
+                            "assetClass": null,
+                            "isinCode": null,
+                            "quantity": null,
+                            "filledPrice": null,
+                            "amount": "0.5",
+                            "commission": "0",
+                            "tax": "0",
+                            "netAmount": "0.5",
+                            "exchangeRate": "1384.5",
+                            "settlementDate": "2026-09-12",
+                            "settled": true,
+                            "transactionTime": "2026-09-12T06:30:00+09:00",
+                            "isCancellation": false
+                          },
+                          {
+                            "transactionType": "DEPOSIT",
+                            "marketCountry": "KR",
+                            "currency": "KRW",
+                            "symbol": null,
+                            "assetClass": null,
+                            "isinCode": null,
+                            "quantity": null,
+                            "filledPrice": null,
+                            "amount": "4000000",
+                            "commission": "0",
+                            "tax": "0",
+                            "netAmount": "4000000",
+                            "exchangeRate": null,
+                            "settlementDate": "2026-09-10",
+                            "settled": true,
+                            "transactionTime": "2026-09-10T06:30:00+09:00",
+                            "isCancellation": false
+                          }
+                        ],
+                        "nextCursor": null,
+                        "hasNext": false
+                      }
+                    }
+                  },
+                  "dividendAndInterest": {
+                    "summary": "배당 · 이자",
+                    "value": {
+                      "result": {
+                        "transactions": [
+                          {
+                            "transactionType": "DIVIDEND",
+                            "marketCountry": "KR",
+                            "currency": "KRW",
+                            "symbol": "005930",
+                            "assetClass": "STOCK",
+                            "isinCode": "KR7005930003",
+                            "quantity": null,
+                            "filledPrice": null,
+                            "amount": "3610",
+                            "commission": "0",
+                            "tax": "556",
+                            "netAmount": "3054",
+                            "exchangeRate": null,
+                            "settlementDate": "2026-09-15",
+                            "settled": true,
+                            "transactionTime": "2026-09-15T06:30:00+09:00",
+                            "isCancellation": false
+                          },
+                          {
+                            "transactionType": "INTEREST",
+                            "marketCountry": "KR",
+                            "currency": "KRW",
+                            "symbol": null,
+                            "assetClass": null,
+                            "isinCode": null,
+                            "quantity": null,
+                            "filledPrice": null,
+                            "amount": "1230",
+                            "commission": "0",
+                            "tax": "180",
+                            "netAmount": "1050",
+                            "exchangeRate": null,
+                            "settlementDate": "2026-09-14",
+                            "settled": true,
+                            "transactionTime": "2026-09-14T06:30:00+09:00",
+                            "isCancellation": false
+                          },
+                          {
+                            "transactionType": "DIVIDEND",
+                            "marketCountry": "US",
+                            "currency": "USD",
+                            "symbol": "AAPL",
+                            "assetClass": "STOCK",
+                            "isinCode": "US0378331005",
+                            "quantity": null,
+                            "filledPrice": null,
+                            "amount": "12.5",
+                            "commission": "0",
+                            "tax": "0",
+                            "netAmount": "12.5",
+                            "exchangeRate": "1384.8",
+                            "settlementDate": "2026-09-13",
+                            "settled": true,
+                            "transactionTime": "2026-09-13T06:30:00+09:00",
+                            "isCancellation": false
+                          },
+                          {
+                            "transactionType": "INTEREST",
+                            "marketCountry": "US",
+                            "currency": "USD",
+                            "symbol": null,
+                            "assetClass": "BOND",
+                            "isinCode": "US912810TV08",
+                            "quantity": null,
+                            "filledPrice": null,
+                            "amount": "21.25",
+                            "commission": "0",
+                            "tax": "0",
+                            "netAmount": "21.25",
+                            "exchangeRate": "1384.5",
+                            "settlementDate": "2026-09-12",
+                            "settled": true,
+                            "transactionTime": "2026-09-12T06:30:00+09:00",
+                            "isCancellation": false
+                          }
+                        ],
+                        "nextCursor": null,
+                        "hasNext": false
+                      }
+                    }
+                  },
+                  "transfer": {
+                    "summary": "증권 입출고",
+                    "value": {
+                      "result": {
+                        "transactions": [
+                          {
+                            "transactionType": "SECURITIES_TRANSFER_IN",
+                            "marketCountry": "KR",
+                            "currency": "KRW",
+                            "symbol": "005930",
+                            "assetClass": "STOCK",
+                            "isinCode": "KR7005930003",
+                            "quantity": "10",
+                            "filledPrice": null,
+                            "amount": null,
+                            "commission": "0",
+                            "tax": "0",
+                            "netAmount": null,
+                            "exchangeRate": null,
+                            "settlementDate": "2026-09-18",
+                            "settled": true,
+                            "transactionTime": "2026-09-18T10:30:00+09:00",
+                            "isCancellation": false
+                          },
+                          {
+                            "transactionType": "SECURITIES_TRANSFER_OUT",
+                            "marketCountry": "US",
+                            "currency": "USD",
+                            "symbol": "AAPL261218C00150000",
+                            "assetClass": "OPTION",
+                            "isinCode": null,
+                            "quantity": "1",
+                            "filledPrice": null,
+                            "amount": null,
+                            "commission": "0",
+                            "tax": "0",
+                            "netAmount": null,
+                            "exchangeRate": null,
+                            "settlementDate": "2026-09-17",
+                            "settled": true,
+                            "transactionTime": "2026-09-17T06:30:00+09:00",
+                            "isCancellation": false
+                          }
+                        ],
+                        "nextCursor": null,
+                        "hasNext": false
+                      }
+                    }
+                  },
+                  "empty": {
+                    "summary": "거래 없음",
+                    "value": {
+                      "result": {
+                        "transactions": [],
+                        "nextCursor": null,
+                        "hasNext": false
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "잘못된 요청",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "invalidTransactionType": {
+                    "summary": "지원하지 않는 거래 유형",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청이 올바르지 않습니다.",
+                        "data": {
+                          "field": "transactionTypes",
+                          "allowedValues": [
+                            "BUY",
+                            "SELL",
+                            "SECURITIES_TRANSFER_IN",
+                            "SECURITIES_TRANSFER_OUT",
+                            "DEPOSIT",
+                            "WITHDRAWAL",
+                            "EXCHANGE_IN",
+                            "EXCHANGE_OUT",
+                            "DIVIDEND",
+                            "INTEREST",
+                            "FEE"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "invalidLimit": {
+                    "summary": "limit 범위 초과",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청 필드가 올바르지 않습니다.",
+                        "data": {
+                          "field": "limit",
+                          "rule": "Max",
+                          "max": 100
+                        }
+                      }
+                    }
+                  },
+                  "invalidCursor": {
+                    "summary": "커서 형식 오류 (허용되지 않는 문자 포함)",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청 필드가 올바르지 않습니다.",
+                        "data": {
+                          "field": "cursor",
+                          "rule": "Pattern",
+                          "pattern": "^[A-Za-z0-9_\\-]+$"
+                        }
+                      }
+                    }
+                  },
+                  "cursorQueryMismatch": {
+                    "summary": "계좌·필터 불일치 또는 유효하지 않은 커서",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청 필드가 올바르지 않습니다."
+                      }
+                    }
+                  },
+                  "invalidDateRange": {
+                    "summary": "from이 to보다 늦은 날짜 범위",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "invalid-request",
+                        "message": "요청 필드가 올바르지 않습니다."
+                      }
+                    }
+                  },
+                  "accountHeaderRequired": {
+                    "summary": "X-Tossinvest-Account 헤더 누락",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "account-header-required",
+                        "message": "x-tossinvest-account 헤더가 필요합니다."
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "계좌를 찾을 수 없음",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "example": {
+                  "error": {
+                    "requestId": "01HXYZABCDEFG123456789",
+                    "code": "account-not-found",
+                    "message": "계좌를 찾을 수 없습니다."
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitExceeded"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorTransaction"
           }
         }
       }
@@ -5561,6 +7415,16 @@
                         }
                       }
                     }
+                  },
+                  "oppositePendingOrderExists": {
+                    "summary": "반대 방향 미체결 주문 존재",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "opposite-pending-order-exists",
+                        "message": "동일 종목에 반대 방향의 체결 대기 주문이 있습니다."
+                      }
+                    }
                   }
                 }
               }
@@ -6148,6 +8012,7 @@
                         "first": {
                           "type": "STOP",
                           "status": "WATCHING",
+                          "orderSide": "SELL",
                           "triggerPrice": "305",
                           "targetProfitRate": null,
                           "orderPrice": "305",
@@ -6156,6 +8021,7 @@
                         "second": {
                           "type": "STOP",
                           "status": "WATCHING",
+                          "orderSide": "SELL",
                           "triggerPrice": "295",
                           "targetProfitRate": null,
                           "orderPrice": "294.5",
@@ -6274,6 +8140,7 @@
                     "first": {
                       "type": "STOP",
                       "status": "WATCHING",
+                      "orderSide": "SELL",
                       "triggerPrice": "305",
                       "targetProfitRate": null,
                       "orderPrice": "305",
@@ -6282,6 +8149,7 @@
                     "second": {
                       "type": "STOP",
                       "status": "WATCHING",
+                      "orderSide": "SELL",
                       "triggerPrice": "295",
                       "targetProfitRate": null,
                       "orderPrice": "294.5",
@@ -6365,6 +8233,31 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "처리 중인 조건주문",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "alreadyProcessing": {
+                    "summary": "조건주문 상태 변경과 충돌",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "already-processing",
+                        "message": "조건주문 상태가 바뀌어 변경하지 못했어요. 최신 상태를 확인하고 다시 시도해 주세요.",
+                        "data": {
+                          "retryAfterSeconds": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -6375,7 +8268,7 @@
           "Conditional Order"
         ],
         "summary": "조건주문 수정",
-        "description": "조건주문을 수정합니다. 조건주문 전체를 재설정하므로 본문에 `type`·`expireDate`·`first`(필요 시 `second`) 를 모두 전달합니다.\n수량(`quantity`)은 각 감시 조건(`first`/`second`) 안에 입력합니다.\n(등록과 달리 `expireDate` 가 필수입니다.) 종목은 `conditionalOrderId` 로 식별되므로 본문에 `symbol` 은 필요 없습니다.\n본문의 `type` 은 변경 결과 타입이며, 타입 전환(예: SINGLE→OCO)이 허용됩니다. 응답의 `type` 으로 확인하세요.\n\n`conditionalOrderId` 로 수정 대상을 식별합니다.\n\n**주의**: 수정은 기존 조건주문을 취소하고 새 조건주문을 생성하는 방식으로 동작합니다.\n따라서 수정 후에는 **새로운 `conditionalOrderId` 가 발급되고 기존 ID 는 무효화**됩니다.\n이후 조회·수정·취소에는 반드시 응답으로 반환된 `conditionalOrderId` 를 사용하세요.\n\n**Rate Limits Group**: `CONDITIONAL_ORDER`\n",
+        "description": "조건주문을 수정합니다. 조건주문 전체를 재설정하므로 본문에 `type`·`quantity`·`orderType`·`expireDate`·`first`(필요 시 `second`) 를 모두 전달합니다.\n종목은 `conditionalOrderId` 로 식별되므로 본문에 `symbol` 은 필요 없습니다.\n본문의 `type` 은 변경 결과 타입이며, 타입 전환(예: SINGLE→OCO)이 허용됩니다. 응답의 `type` 으로 확인하세요.\n\n`conditionalOrderId` 로 수정 대상을 식별합니다.\n\n**주의**: 수정은 기존 조건주문을 취소하고 새 조건주문을 생성하는 방식으로 동작합니다.\n따라서 수정 후에는 **새로운 `conditionalOrderId` 가 발급되고 기존 ID 는 무효화**됩니다.\n이후 조회·수정·취소에는 반드시 응답으로 반환된 `conditionalOrderId` 를 사용하세요.\n\n**수정 가능 상태**: 감시 중(`WATCHING`)·일시정지(`PAUSED`) 조건주문만 수정할 수 있습니다.\n조건이 충족되어 주문이 생성 중(`ORDERING`)이거나 주문이 접수된(`ORDERED`) 조건주문, 종료된(`COMPLETED`·`EXPIRED`) 조건주문은\n`422 modify-restricted` 로 거절됩니다. 감시 중이라도 조건 충족 여부를 판정하는 중에는 거절될 수 있습니다.\n주문이 접수된 조건주문은 취소한 뒤 새로 생성하세요. 단, 취소해도 이미 접수된 주문은 취소되지 않으므로 필요하면 주문 취소 API 로 함께 취소하세요.\n\n**Rate Limits Group**: `CONDITIONAL_ORDER`\n",
         "operationId": "modifyConditionalOrder",
         "security": [
           {
@@ -6498,12 +8391,49 @@
               }
             }
           },
+          "409": {
+            "description": "처리 중인 조건주문",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "alreadyProcessing": {
+                    "summary": "조건주문 상태 변경과 충돌",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "already-processing",
+                        "message": "조건주문 상태가 바뀌어 변경하지 못했어요. 최신 상태를 확인하고 다시 시도해 주세요.",
+                        "data": {
+                          "retryAfterSeconds": 1
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
           "422": {
             "description": "비즈니스 규칙 위반",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "modifyRestricted": {
+                    "summary": "수정할 수 없는 상태",
+                    "value": {
+                      "error": {
+                        "requestId": "01HXYZABCDEFG123456789",
+                        "code": "modify-restricted",
+                        "message": "해당 주문은 정정할 수 없습니다."
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -7360,6 +9290,40 @@
           }
         }
       },
+      "SectorNotFound": {
+        "description": "섹터를 찾을 수 없음",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            },
+            "example": {
+              "error": {
+                "requestId": "01HXYZABCDEFG123456789",
+                "code": "sector-not-found",
+                "message": "섹터를 찾을 수 없습니다."
+              }
+            }
+          }
+        }
+      },
+      "InternalErrorSector": {
+        "description": "섹터 정보 조회 중 일시적 오류",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            },
+            "example": {
+              "error": {
+                "requestId": "01HXYZABCDEFG123456789",
+                "code": "internal-error",
+                "message": "처리 중 문제가 생겼어요. 잠시 후 다시 시도해주세요."
+              }
+            }
+          }
+        }
+      },
       "AccountHeaderRequired": {
         "description": "X-Tossinvest-Account 헤더 누락",
         "content": {
@@ -7372,6 +9336,23 @@
                 "requestId": "01HXYZABCDEFG123456789",
                 "code": "account-header-required",
                 "message": "x-tossinvest-account 헤더가 필요합니다."
+              }
+            }
+          }
+        }
+      },
+      "InternalErrorTransaction": {
+        "description": "거래내역 조회 중 일시적 오류",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            },
+            "example": {
+              "error": {
+                "requestId": "01HXYZABCDEFG123456789",
+                "code": "internal-error",
+                "message": "처리 중 문제가 생겼어요. 잠시 후 다시 시도해주세요."
               }
             }
           }
@@ -7472,7 +9453,7 @@
           "client_id": {
             "type": "string",
             "description": "발급받은 클라이언트 ID",
-            "example": "c_01HXYZABCDEFG123456789"
+            "example": "tsck_live_example-client-id"
           },
           "client_secret": {
             "type": "string",
@@ -9251,6 +11232,135 @@
           }
         }
       },
+      "InvestorTradingRankingResponse": {
+        "type": "object",
+        "required": [
+          "foreigner",
+          "institution",
+          "individual"
+        ],
+        "properties": {
+          "foreigner": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/InvestorNetTradingRanking"
+              }
+            ],
+            "description": "외국인"
+          },
+          "institution": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/InvestorNetTradingRanking"
+              }
+            ],
+            "description": "기관"
+          },
+          "individual": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/InvestorNetTradingRanking"
+              }
+            ],
+            "description": "개인"
+          }
+        }
+      },
+      "InvestorNetTradingRanking": {
+        "type": "object",
+        "required": [
+          "rankedAt",
+          "netBuyRankings",
+          "netSellRankings"
+        ],
+        "properties": {
+          "rankedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "해당 투자자 랭킹의 마지막 갱신 시각입니다. 투자자마다 갱신 시점이 달라 서로 다를 수 있습니다.\n데이터를 제공할 수 없는 경우 null 입니다.\n",
+            "example": "2026-10-20T15:41:19+09:00"
+          },
+          "netBuyRankings": {
+            "type": "array",
+            "description": "순매수 상위 종목 (`netBuyAmount` 내림차순). 항목 수는 `count` 이하일 수 있습니다.",
+            "items": {
+              "$ref": "#/components/schemas/NetBuyRankingItem"
+            }
+          },
+          "netSellRankings": {
+            "type": "array",
+            "description": "순매도 상위 종목 (`netSellAmount` 내림차순). 항목 수는 `count` 이하일 수 있습니다.",
+            "items": {
+              "$ref": "#/components/schemas/NetSellRankingItem"
+            }
+          }
+        }
+      },
+      "NetBuyRankingItem": {
+        "type": "object",
+        "required": [
+          "rank",
+          "symbol",
+          "currency",
+          "netBuyAmount"
+        ],
+        "properties": {
+          "rank": {
+            "type": "integer",
+            "description": "순위. 1부터 시작",
+            "example": 1
+          },
+          "symbol": {
+            "type": "string",
+            "description": "종목 심볼. 6자리 종목코드 (숫자 또는 영문·숫자 조합; 예: 005930, 0167A0)",
+            "example": "005930"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/Currency"
+          },
+          "netBuyAmount": {
+            "type": "string",
+            "format": "decimal",
+            "maxLength": 30,
+            "description": "순매수 거래액 (매수 − 매도). 원화(KRW) 정수, 항상 양수",
+            "example": "386487682000"
+          }
+        }
+      },
+      "NetSellRankingItem": {
+        "type": "object",
+        "required": [
+          "rank",
+          "symbol",
+          "currency",
+          "netSellAmount"
+        ],
+        "properties": {
+          "rank": {
+            "type": "integer",
+            "description": "순위. 1부터 시작",
+            "example": 1
+          },
+          "symbol": {
+            "type": "string",
+            "description": "종목 심볼. 6자리 종목코드 (숫자 또는 영문·숫자 조합; 예: 005930, 0167A0)",
+            "example": "000660"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/Currency"
+          },
+          "netSellAmount": {
+            "type": "string",
+            "format": "decimal",
+            "maxLength": 30,
+            "description": "순매도 거래액 (매도 − 매수). 원화(KRW) 정수, 항상 양수",
+            "example": "391201805000"
+          }
+        }
+      },
       "MarketIndicatorPriceResponse": {
         "type": "object",
         "required": [
@@ -9557,6 +11667,332 @@
               }
             ],
             "description": "연기금"
+          }
+        }
+      },
+      "SectorsResponse": {
+        "type": "object",
+        "required": [
+          "sectors"
+        ],
+        "properties": {
+          "sectors": {
+            "type": "array",
+            "description": "섹터 목록 (`depth` 오름차순, 같은 depth 안에서는 `sectorId` 오름차순)",
+            "items": {
+              "$ref": "#/components/schemas/Sector"
+            }
+          }
+        }
+      },
+      "Sector": {
+        "type": "object",
+        "required": [
+          "sectorId",
+          "name",
+          "depth",
+          "parentSectorId"
+        ],
+        "properties": {
+          "sectorId": {
+            "type": "string",
+            "description": "섹터 식별자. 다른 섹터 API 의 경로 파라미터 `sectorId` 로 사용합니다.",
+            "example": "100"
+          },
+          "name": {
+            "type": "string",
+            "description": "섹터명",
+            "example": "반도체"
+          },
+          "depth": {
+            "type": "integer",
+            "description": "계층 깊이. 0 = 대분류, 1 = 중분류, 2 = 소분류",
+            "example": 1
+          },
+          "parentSectorId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "상위 섹터의 `sectorId`. 대분류(`depth` 0)는 null",
+            "example": "10"
+          }
+        }
+      },
+      "SectorDetailResponse": {
+        "type": "object",
+        "required": [
+          "sectorId",
+          "name",
+          "depth",
+          "parentSectorId",
+          "summary",
+          "performance"
+        ],
+        "properties": {
+          "sectorId": {
+            "type": "string",
+            "description": "섹터 식별자",
+            "example": "100"
+          },
+          "name": {
+            "type": "string",
+            "description": "섹터명",
+            "example": "반도체"
+          },
+          "depth": {
+            "type": "integer",
+            "description": "계층 깊이. 0 = 대분류, 1 = 중분류, 2 = 소분류",
+            "example": 1
+          },
+          "parentSectorId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "상위 섹터의 `sectorId`. 대분류(`depth` 0)는 null",
+            "example": "10"
+          },
+          "summary": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "섹터 한 줄 요약. 등록되지 않은 섹터는 null",
+            "example": "반도체 설계·제조 전문 회사들"
+          },
+          "performance": {
+            "$ref": "#/components/schemas/SectorPerformance"
+          }
+        }
+      },
+      "SectorPerformance": {
+        "type": "object",
+        "description": "요청한 `marketCountry` 시장 기준 기간별 등락률",
+        "required": [
+          "changeRates"
+        ],
+        "properties": {
+          "changeRates": {
+            "type": "array",
+            "description": "기간별 등락률. `duration` 순서(`1d` → `1y`)로 항상 6건",
+            "items": {
+              "$ref": "#/components/schemas/SectorChangeRate"
+            }
+          }
+        }
+      },
+      "SectorChangeRate": {
+        "type": "object",
+        "required": [
+          "duration",
+          "changeRate"
+        ],
+        "properties": {
+          "duration": {
+            "type": "string",
+            "description": "등락률 산정 기간. 모든 기간은 거래일 기준입니다.\n- `1d`: 1일\n- `1w`: 1주\n- `1mo`: 1개월\n- `3mo`: 3개월\n- `6mo`: 6개월\n- `1y`: 1년\n",
+            "enum": [
+              "1d",
+              "1w",
+              "1mo",
+              "3mo",
+              "6mo",
+              "1y"
+            ],
+            "example": "1d"
+          },
+          "changeRate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "decimal",
+            "maxLength": 30,
+            "description": "기간 등락률, 소수비율 (`0.0179` = 1.79%).\n해당 기간의 데이터가 없으면 null 입니다.\n",
+            "example": "0.0179"
+          }
+        }
+      },
+      "SectorStocksResponse": {
+        "type": "object",
+        "required": [
+          "stocks"
+        ],
+        "properties": {
+          "stocks": {
+            "type": "array",
+            "description": "구성 주식 목록 (시가총액 내림차순). 하위 섹터의 종목을 포함합니다. 해당 시장에 구성 주식이 없으면 빈 배열.",
+            "items": {
+              "$ref": "#/components/schemas/SectorStock"
+            }
+          }
+        }
+      },
+      "SectorStock": {
+        "type": "object",
+        "required": [
+          "symbol",
+          "name",
+          "volume",
+          "tradingAmount",
+          "marketCapitalization",
+          "currency"
+        ],
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "description": "종목 심볼. KR: 6자리 종목코드 (숫자 또는 영문·숫자 조합; 예: 005930, 0101N0), US: 영문 티커 (예: AAPL)",
+            "example": "005930"
+          },
+          "name": {
+            "type": "string",
+            "description": "종목명",
+            "example": "삼성전자"
+          },
+          "volume": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "decimal",
+            "maxLength": 30,
+            "description": "당일 누적 거래량 (주). 시세 데이터가 없으면 null",
+            "example": "18432100"
+          },
+          "tradingAmount": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "decimal",
+            "maxLength": 30,
+            "description": "당일 누적 거래대금. 통화는 `currency` 를 따르며 US 종목도 원화(KRW) 환산값입니다. 시세 데이터가 없으면 null",
+            "example": "1041436650000"
+          },
+          "marketCapitalization": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "decimal",
+            "maxLength": 30,
+            "description": "시가총액 (매일 갱신). 통화는 `currency` 를 따르며 US 종목도 원화(KRW) 환산값입니다. 데이터가 없으면 null",
+            "example": "388035900000000"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/Currency"
+          }
+        }
+      },
+      "SectorEtfsResponse": {
+        "type": "object",
+        "required": [
+          "etfs"
+        ],
+        "properties": {
+          "etfs": {
+            "type": "array",
+            "description": "관련 ETF 목록 (직전 분기 시가총액이 큰 순서, 시가총액 정보가 없는 ETF 는 뒤). 해당 시장에 관련 ETF 가 없으면 빈 배열.",
+            "items": {
+              "$ref": "#/components/schemas/SectorEtf"
+            }
+          }
+        }
+      },
+      "SectorEtf": {
+        "type": "object",
+        "required": [
+          "symbol",
+          "name"
+        ],
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "description": "ETF 심볼. KR: 6자리 종목코드 (예: 091160), US: 영문 티커 (예: SOXX)",
+            "example": "091160"
+          },
+          "name": {
+            "type": "string",
+            "description": "ETF 명",
+            "example": "KODEX 반도체"
+          }
+        }
+      },
+      "SectorRankingResponse": {
+        "type": "object",
+        "required": [
+          "rankings"
+        ],
+        "properties": {
+          "rankings": {
+            "type": "array",
+            "description": "섹터 랭킹 목록 (순위 오름차순, 최대 100건). 데이터가 없으면 빈 배열.",
+            "items": {
+              "$ref": "#/components/schemas/SectorRankingItem"
+            }
+          }
+        }
+      },
+      "SectorRankingItem": {
+        "type": "object",
+        "required": [
+          "rank",
+          "sectorId",
+          "name",
+          "changeRate",
+          "tradingAmount",
+          "marketCapitalization",
+          "currency"
+        ],
+        "properties": {
+          "rank": {
+            "type": "integer",
+            "description": "순위. 1부터 시작",
+            "example": 1
+          },
+          "sectorId": {
+            "type": "string",
+            "description": "섹터 식별자",
+            "example": "100"
+          },
+          "name": {
+            "type": "string",
+            "description": "섹터명",
+            "example": "반도체"
+          },
+          "changeRate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "decimal",
+            "maxLength": 30,
+            "description": "`duration` 기간 등락률, 소수비율 (`0.0179` = 1.79%). `TOP_GAINERS` 의 랭킹 기준값입니다.\n항상 값이 있으며, 데이터가 없는 섹터는 `0` 입니다.\n",
+            "example": "0.0179"
+          },
+          "tradingAmount": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "decimal",
+            "maxLength": 30,
+            "description": "`duration` 누적 거래대금. `MARKET_TRADING_AMOUNT` 의 랭킹 기준값입니다.\n통화는 `currency` 를 따르며 US 도 원화(KRW) 환산값입니다. 데이터가 없으면 null 입니다.\n",
+            "example": "2411000000000"
+          },
+          "marketCapitalization": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "decimal",
+            "maxLength": 30,
+            "description": "이 섹터에 속한 종목들의 시가총액 합계. 하위 섹터는 포함하지 않습니다.\n통화는 `currency` 를 따르며 US 도 원화(KRW) 환산값입니다. 데이터가 없으면 null 입니다.\n",
+            "example": "612000000000000"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/Currency"
           }
         }
       },
@@ -9984,7 +12420,7 @@
                   "CLS",
                   "OPG"
                 ],
-                "description": "주문 유효 조건 (Time In Force). 미전달 시 `DAY`. `orderType` 과 결합되어 주문 방식이 결정됩니다 (예: `LIMIT` + `CLS` = LOC).\n- `DAY`: 당일 유효 (Day). 정규장 종료까지 미체결분은 자동 취소됩니다.\n- `CLS`: 장 마감 주문 (At the Close). 현재 미국 주식 + `orderType=LIMIT` 조합만 지원합니다.\n- `OPG`: 장 개시 주문 (At the Opening, 국내 시가단일가). 현재 국내 주식 전용이며 `orderType` 은 `LIMIT`/`MARKET` 모두 지원합니다. 세션 시간(장전 사전접수) 외 접수는 원장에서 거절될 수 있습니다.\n",
+                "description": "주문 유효 조건 (Time In Force). 미전달 시 `DAY`. `orderType` 과 결합되어 주문 방식이 결정됩니다 (예: `LIMIT` + `CLS` = LOC).\n- `DAY`: 당일 유효 (Day). 미체결분은 해당 거래일 장 종료 후 자동 취소됩니다.\n  - 미국 주식: 애프터마켓 종료까지 유효합니다. 데이마켓에 접수한 주문도 같은 거래일의 애프터마켓 종료까지 유효합니다.\n  - 국내 주식: 늦어도 애프터마켓 종료 후 취소됩니다. 정규장에 접수한 주문은 체결되는 시장에 따라 정규장 종료 후 취소될 수 있습니다.\n- `CLS`: 장 마감 주문 (At the Close). 현재 미국 주식 + `orderType=LIMIT` 조합만 지원합니다.\n- `OPG`: 장 개시 주문 (At the Opening, 국내 시가단일가). 현재 국내 주식 전용이며 `orderType` 은 `LIMIT`/`MARKET` 모두 지원합니다. 세션 시간(장전 사전접수) 외 접수는 원장에서 거절될 수 있습니다.\n",
                 "default": "DAY",
                 "example": "DAY"
               },
@@ -10196,7 +12632,7 @@
           "expireDate": {
             "type": "string",
             "format": "date",
-            "description": "조건주문 만료일 (YYYY-MM-DD, 필수). 만료일까지 조건이 충족되지 않으면 자동 만료됩니다.",
+            "description": "조건주문 만료일 (YYYY-MM-DD, 필수). 오늘로부터 최대 1년까지 지정할 수 있습니다. 만료일까지 조건이 충족되지 않으면 자동 만료됩니다.",
             "example": "2026-09-10"
           },
           "first": {
@@ -10264,7 +12700,7 @@
           "expireDate": {
             "type": "string",
             "format": "date",
-            "description": "조건주문 만료일 (수정 시 필수)",
+            "description": "조건주문 만료일 (수정 시 필수). 오늘로부터 최대 1년까지 지정할 수 있습니다.",
             "example": "2026-09-10"
           },
           "first": {
@@ -10474,7 +12910,8 @@
         "type": "object",
         "required": [
           "type",
-          "status"
+          "status",
+          "orderSide"
         ],
         "properties": {
           "type": {
@@ -10500,6 +12937,15 @@
             ],
             "description": "조건(leg) 단위 상태. 최상위 조건주문 `status` 와 달리 leg 전용인 `HOLDING`·`CANCELED` 를 포함합니다.\n- `HOLDING`: 선행 조건(OTO first) 체결 전 대기 (leg 전용)\n- `CANCELED`: 취소됨 (완료된 OCO 에서 자동취소된 반대편 조건)\n",
             "example": "WATCHING"
+          },
+          "orderSide": {
+            "type": "string",
+            "enum": [
+              "BUY",
+              "SELL"
+            ],
+            "description": "매매 유형 (매수/매도). 조건 충족 시 이 유형으로 주문을 냅니다. 등록 요청의 `orderSide` 와 같은 값입니다.",
+            "example": "SELL"
           },
           "triggerPrice": {
             "type": [
@@ -10848,6 +13294,228 @@
           }
         }
       },
+      "PaginatedTransactionResponse": {
+        "type": "object",
+        "required": [
+          "transactions",
+          "nextCursor",
+          "hasNext"
+        ],
+        "description": "거래내역 페이징 응답.\n조회 조건에 맞는 미결제 내역을 먼저 반환하고, 각 그룹 안에서는 해당 내역의 정렬 기준 시각이 최신인 순서로 정렬합니다.\n미결제의 정렬 기준은 국내주식 합산 내역의 첫 체결시각, 미국 주식 주문시각, 미국 옵션·채권 체결시각입니다.\n결제 완료 내역은 거래 처리시각 기준입니다. 매매는 결제 처리시각이며, 주문·체결시각과 다릅니다.\n국내주식은 미결제 한 건이 결제 후 여러 건의 결제 내역으로 바뀔 수 있습니다.\n반환 건수가 `limit`보다 적거나 0건이어도 다음 페이지가 있을 수 있으므로 `hasNext`로 종료 여부를 확인하세요.\n다음 페이지가 있으면 `nextCursor` 에 커서가, `hasNext` 에 `true` 가 내려옵니다.\n",
+        "properties": {
+          "transactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Transaction"
+            },
+            "description": "거래 목록. 조건에 맞는 미결제 내역을 먼저 반환하며, 각 그룹 안에서는 정렬 기준 시각의 최신순입니다."
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "다음 페이지 커서. 다음 페이지가 없으면 null입니다. 값의 길이와 내부 구조에 의존하지 말고 그대로 전달하세요. 문서 예시의 커서는 실제 요청에 사용할 수 없는 가상 값입니다.",
+            "example": null
+          },
+          "hasNext": {
+            "type": "boolean",
+            "description": "다음 페이지 존재 여부",
+            "example": false
+          }
+        }
+      },
+      "Transaction": {
+        "type": "object",
+        "required": [
+          "transactionType",
+          "marketCountry",
+          "currency",
+          "symbol",
+          "assetClass",
+          "isinCode",
+          "quantity",
+          "filledPrice",
+          "amount",
+          "commission",
+          "tax",
+          "netAmount",
+          "exchangeRate",
+          "settlementDate",
+          "settled",
+          "transactionTime",
+          "isCancellation"
+        ],
+        "description": "모든 금액(`filledPrice`·`amount`·`commission`·`tax`·`netAmount`)은 `currency` 통화이며 부호(+/−)가 없습니다.\n일반 거래의 금액 방향은 `transactionType`으로 구분합니다.\n`isCancellation=true`이면 취소 거래입니다. `transactionType`은 취소 대상 거래(원거래)의 유형을 유지합니다.\n예를 들어 입금(`DEPOSIT`)을 취소한 내역은 `DEPOSIT`으로 표시되지만, 취소 금액은 계좌에서 빠져나갑니다.\n원거래는 목록에 표시되지 않고, 취소 거래만 표시됩니다. 따라서 거래 금액을 합산한 값이 해당 기간의 실제 계좌 잔액 변화와 일치하지 않을 수 있습니다.\n옵션·채권 거래도 같은 `transactionType` 으로 나오며 상품은 `assetClass` 로 구분합니다.\n",
+        "properties": {
+          "transactionType": {
+            "$ref": "#/components/schemas/TransactionType"
+          },
+          "marketCountry": {
+            "description": "거래가 속한 시장.\n종목 거래는 거래된 시장입니다. 현금·환전 거래는 통화가 `KRW`이면 `KR`, `USD`이면 `US`입니다.\n환전 한 건은 `KR` 거래와 `US` 거래, 두 건으로 나뉩니다.\n",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MarketCountry"
+              }
+            ],
+            "example": "US"
+          },
+          "currency": {
+            "description": "이 거래의 모든 금액이 표시된 통화. `KR` 거래는 `KRW`, `US` 거래는 `USD`",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Currency"
+              }
+            ],
+            "example": "USD"
+          },
+          "symbol": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "종목 심볼. 주식·옵션 거래에 제공하며, 주식 심볼을 확인할 수 없으면 null입니다.\n- 주식(`assetClass=STOCK`): `GET /api/v1/stocks/{symbol}` 등 다른 API 에 그대로 쓸 수 있는 심볼 (KRX 6자리 종목코드, US 티커)\n- 옵션(`assetClass=OPTION`): OCC 옵션 심볼 (기초자산 + 만기 `YYMMDD` + `C`/`P` + 행사가 8자리, 예 `AAPL261218C00150000`).\n  옵션 계약 식별자이므로 다른 API 의 `symbol` 로 넣을 수 없습니다. `assetClass` 를 먼저 확인하세요.\n- 채권(`assetClass=BOND`): 심볼이 없어 null. `isinCode` 로 식별합니다.\n- 현금 거래(`assetClass` 가 null): null\n",
+            "example": "AAPL"
+          },
+          "assetClass": {
+            "description": "거래 상품을 구분하는 값입니다. 종목과 관련된 거래(매매·입출고·배당, 채권 이자·만기·이자 세금)면 유형과 무관하게 채우고,\n종목과 관련 없는 현금 거래(은행 입출금·환전·수수료 등)는 null 입니다.\n거래 시장은 `marketCountry` 가 나타냅니다.\n",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AssetClass"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "example": "STOCK"
+          },
+          "isinCode": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "국제증권식별번호 (ISO 6166). 주식·채권 거래에 채웁니다. 옵션은 ISIN 이 없고 현금 거래는 종목이 없어 null 입니다.\n거래 시점의 ISIN 이므로, 국내 종목의 액면분할·병합 이후에는 `GET /api/v1/stocks/{symbol}` 의 현재 값과 다를 수 있습니다.\n채권은 `symbol` 이 없어 이 값이 유일한 식별자입니다.\n",
+            "example": "US0378331005"
+          },
+          "quantity": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "decimal",
+            "maxLength": 30,
+            "description": "수량. `BUY`·`SELL`·`SECURITIES_TRANSFER_IN`·`SECURITIES_TRANSFER_OUT` 에 제공하며 그 외는 null 입니다.\n옵션은 계약 수, 채권은 채권 개수입니다.\n`DIVIDEND` 는 null 입니다. 주식배당은 `SECURITIES_TRANSFER_IN` 으로 나오며 수량이 있습니다.\n",
+            "example": "3"
+          },
+          "filledPrice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "decimal",
+            "maxLength": 30,
+            "description": "매매 단가. `BUY`·`SELL`에 제공하며 그 외는 null입니다.\n국내주식 미결제(주문일·종목·매매방향별 합산)와 미국 주식 미결제(주문별 체결 누계)는 null 입니다.\n국내주식 결제 완료 내역과 미국 옵션·채권은 해당 내역의 체결단가를 제공합니다. 미국 주식 결제 완료 내역은 주문별 평균 체결단가를 제공합니다.\n단가를 확인할 수 없으면 null입니다. 거래내역 한 건이 개별 체결 한 건을 의미하지는 않습니다.\n옵션은 주당 프리미엄이며 1계약 = 100주이므로 `amount = filledPrice × quantity × 100` 입니다.\n채권은 경과이자를 포함한 채권 1개당 달러 가격입니다. 액면 100 기준 호가가 아니며, `amount = filledPrice × quantity` 입니다.\n",
+            "example": "189.12"
+          },
+          "amount": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "decimal",
+            "maxLength": 30,
+            "description": "`currency` 통화 기준 거래금액. 합산 내역은 거래금액의 합계를 제공하며, 단가가 null일 수 있으므로 단가와 수량으로 재계산하지 않습니다.\n증권 입출고(`SECURITIES_TRANSFER_IN`·`SECURITIES_TRANSFER_OUT`)는 null 입니다.\n",
+            "example": "567.36"
+          },
+          "commission": {
+            "type": "string",
+            "format": "decimal",
+            "maxLength": 30,
+            "description": "수수료. 입출고·환전을 포함한 모든 유형에서 해당 거래의 금액을 제공하며, 값이 없으면 `\"0\"`입니다.",
+            "example": "0.57"
+          },
+          "tax": {
+            "type": "string",
+            "format": "decimal",
+            "maxLength": 30,
+            "description": "해당 거래에 기록된 세금 합계. 값이 없으면 `\"0\"`입니다. 미국 채권 이자 입금의 세금은 `\"0\"`이며, 별도로 출금되는 원화 세금은 `WITHDRAWAL` 거래로 제공합니다. 이 경우 `amount`와 `tax`에 같은 세액이 표시될 수 있으며, `amount`에서 `tax`를 다시 차감하지 않습니다.",
+            "example": "0"
+          },
+          "netAmount": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "decimal",
+            "maxLength": 30,
+            "description": "수수료와 세금을 반영한 정산 금액입니다. 결제 완료 내역은 정산된 금액이며, 미결제 내역은 결제 전에 계산된 금액입니다.\n부호 없이 절대값으로 제공합니다. 취소 여부에 따른 금액 방향은 `isCancellation` 설명을 참고하세요.\n상품별 정산 규칙과 반올림 때문에 `amount`·`commission`·`tax`로 직접 계산한 값과 다를 수 있으므로, 계산하지 말고 이 값을 사용합니다.\n예수금 변동과 같지 않을 수 있습니다.\n증권 입출고(`SECURITIES_TRANSFER_IN`·`SECURITIES_TRANSFER_OUT`)는 null 입니다.\n\n일반 거래(`isCancellation=false`)의 현금 방향은 다음과 같습니다.\n- 유입: `SELL`, `DEPOSIT`, `EXCHANGE_IN`, `DIVIDEND`, `INTEREST`\n- 유출: `BUY`, `WITHDRAWAL`, `EXCHANGE_OUT`, `FEE`\n",
+            "example": "567.93"
+          },
+          "exchangeRate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "decimal",
+            "maxLength": 30,
+            "description": "해당 거래의 환율 (1 USD당 KRW). `currency`가 `USD`인 결제 완료 거래에 제공하며, 값이 없으면 null입니다. 증권 입출고는 null입니다.\n미결제는 상품과 무관하게 null입니다. `KRW` 거래는 환전을 포함해 null입니다.\n환전 한 건의 환율은 `USD` 쪽 거래에서 확인합니다.\n",
+            "example": "1386.00"
+          },
+          "settlementDate": {
+            "type": "string",
+            "format": "date",
+            "description": "KST 기준 결제일 (YYYY-MM-DD). 모든 거래에 제공합니다.\n결제된 매매는 결제일, 그 외 결제 완료 내역은 거래가 처리된 날짜이며 미결제 거래는 예상 결제일입니다. 미국 거래는 현지 결제일과 다를 수 있습니다.\n결제 여부는 날짜가 미래인지로 추정하지 말고 `settled`로 확인합니다.\n미결제 상태로 나오는 거래는 매매(`BUY`·`SELL`)뿐이며, 입출금·환전·배당·이자 등은 항상 결제된 상태로 조회됩니다.\n",
+            "example": "2026-09-18"
+          },
+          "settled": {
+            "type": "boolean",
+            "description": "결제 완료 여부. 미결제는 false이며, 예상 결제일이 오늘 또는 과거여도 미결제일 수 있습니다.",
+            "example": true
+          },
+          "transactionTime": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "결제 완료 내역의 거래 처리일시(KST, +09:00). 매매는 결제 처리시각이며 주문시각이나 체결시각이 아닙니다.\n국내 취소거래는 취소 시점입니다. 미결제는 null입니다.\n조회 기간은 이 시각이 아닌 settlementDate 기준입니다.\n",
+            "example": "2026-10-16T06:30:00+09:00"
+          },
+          "isCancellation": {
+            "type": "boolean",
+            "description": "국내 거래의 취소 여부. true이면 거래를 취소한 내역이며, 원거래는 목록에서 제외됩니다.\n취소 내역의 거래 유형은 원래 유형을 유지합니다. 입금(`DEPOSIT`) 취소는 계좌에서 금액이 빠져나가며, 출금(`WITHDRAWAL`) 취소는 계좌로 금액이 돌아옵니다.\n거래를 취소하는 대신 반대 방향의 새 거래로 처리한 경우에는 false이며, 기존 거래와 새 거래가 함께 조회됩니다.\n모든 취소 방식을 나타내는 값은 아닙니다.\n",
+            "example": false
+          }
+        }
+      },
+      "TransactionType": {
+        "type": "string",
+        "enum": [
+          "BUY",
+          "SELL",
+          "SECURITIES_TRANSFER_IN",
+          "SECURITIES_TRANSFER_OUT",
+          "DEPOSIT",
+          "WITHDRAWAL",
+          "EXCHANGE_IN",
+          "EXCHANGE_OUT",
+          "DIVIDEND",
+          "INTEREST",
+          "FEE"
+        ],
+        "description": "거래 유형. 요청 `transactionTypes` 와 같은 값 체계입니다.\n매수·매도는 미결제와 결제 완료 내역을 모두 포함하며, 결제 완료 여부는 `settled`로 구분합니다.\n- `BUY`: 매수\n- `SELL`: 매도\n- `SECURITIES_TRANSFER_IN`: 증권 입고 (타사 이관, 주식배당 등)\n- `SECURITIES_TRANSFER_OUT`: 증권 출고 (타사 이관, 옵션 만기 청산 등)\n- `DEPOSIT`: 현금 입금 (은행 이체, 채권 만기 원리금 등)\n- `WITHDRAWAL`: 현금 출금 (은행 이체, 채권 이자 세금 등)\n- `EXCHANGE_IN`: 환전으로 받은 통화의 입금\n- `EXCHANGE_OUT`: 환전으로 낸 통화의 출금\n- `DIVIDEND`: 배당금 입금\n- `INTEREST`: 이자 입금 (예탁금이용료, 채권 이자)\n- `FEE`: 수수료 출금(외화보관수수료 등). 매매 수수료는 별도 거래가 아닌 매매 거래의 `commission`에 포함됩니다.\n\n옵션·채권 거래도 위 유형으로 나오며 상품은 `assetClass` 로 구분합니다.\n\n클라이언트는 unknown enum 값을 허용하도록 구현해야 합니다.\n",
+        "example": "BUY"
+      },
+      "AssetClass": {
+        "type": "string",
+        "enum": [
+          "STOCK",
+          "BOND",
+          "OPTION"
+        ],
+        "description": "거래 상품군.\n- `STOCK`: 주식. ETF·리츠·ETN 은 주식처럼 거래되므로 `STOCK` 이며, 세부 분류는 `GET /api/v1/stocks/{symbol}` 의 `securityType` 으로 확인합니다.\n- `BOND`: 채권. `symbol` 은 null 이고 `isinCode` 로 식별합니다.\n- `OPTION`: 옵션. `symbol` 은 OCC 옵션 심볼이며 `isinCode` 는 null 입니다.\n\n클라이언트는 unknown enum 값을 허용하도록 구현해야 합니다.\n",
+        "example": "STOCK"
+      },
       "ConditionalOrderCreateResponse": {
         "type": "object",
         "required": [
@@ -10886,14 +13554,16 @@
         "Stock Info",
         "Market Info",
         "Ranking",
-        "Market Indicators"
+        "Market Indicators",
+        "Sector"
       ]
     },
     {
       "name": "계좌·자산",
       "tags": [
         "Account",
-        "Asset"
+        "Asset",
+        "Transaction"
       ]
     },
     {

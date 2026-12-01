@@ -17,6 +17,7 @@ from tossinvest_mcp.config import Settings
 from tossinvest_mcp.server import _packaged_spec_path, build_server, load_spec
 
 BASE = "https://openapi.tossinvest.com"
+HTTP_METHODS = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
 NULLABLE_MODELS = (
     "ConditionalOrderCreateRequest",
     "ConditionalOrderModifyRequest",
@@ -41,11 +42,13 @@ def test_nullable_second_keeps_nonnull_validation_and_required_first(
     second = validator("second")
     assert second.is_valid(None)
     valid = (
-        {"type": "STOP", "status": "WATCHING"}
+        {"type": "STOP", "status": "WATCHING", "orderSide": "BUY"}
         if model == "ConditionalOrderDetailResponse"
         else {"orderSide": "BUY", "triggerPrice": "100"}
     )
     assert second.is_valid(valid)
+    if model == "ConditionalOrderDetailResponse":
+        assert not second.is_valid({"type": "STOP", "status": "WATCHING"})
     for invalid in (False, 1, "null", [], {}, {**valid, next(iter(valid)): "INVALID"}):
         assert not second.is_valid(invalid), (model, invalid)
     assert not validator("first").is_valid(None)
@@ -58,8 +61,10 @@ def test_nullable_loading_changes_only_declared_fields_and_never_vendor_bytes() 
     loaded = load_spec()
     expected = deepcopy(original)
     account = expected["components"]["parameters"]["AccountSeq"]
-    account["required"] = False
-    account["schema"] = {"type": "string", "pattern": r"^\d+$"}
+    # Account header behavior is checked at the MCP boundary in test_server.py.
+    account["schema"] = loaded["components"]["parameters"]["AccountSeq"][
+        "schema"
+    ].copy()
     for model in NULLABLE_MODELS:
         field = expected["components"]["schemas"][model]["properties"]["second"]
         description = field.pop("description")
@@ -139,7 +144,7 @@ async def test_mcp_conditional_list_and_detail_preserve_null_and_validate_object
         "market": "KR",
         "quantity": "1",
         "orderType": "LIMIT",
-        "first": {"type": "STOP", "status": "WATCHING"},
+        "first": {"type": "STOP", "status": "WATCHING", "orderSide": "BUY"},
         "second": None,
         "createdAt": "2026-09-16T09:00:00+09:00",
     }
@@ -215,18 +220,75 @@ TREND_TOOLS = [
 
 def test_pinned_spec_version_and_operations() -> None:
     spec = load_spec()
-    assert spec["info"]["version"] == "1.2.17"
+    assert spec["info"]["version"] == "1.2.31"
     assert spec["openapi"] == "3.1.0"
-    assert len(spec["paths"]) == 33
-    assert len(spec["components"]["schemas"]) == 90
+    assert len(spec["paths"]) == 40
+    assert len(spec["components"]["schemas"]) == 109
     operations = [
         operation["operationId"]
         for path in spec["paths"].values()
         for method, operation in path.items()
-        if method
-        in {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
+        if method in HTTP_METHODS
     ]
-    assert len(operations) == len(set(operations)) == 36
+    assert len(operations) == len(set(operations)) == 43
+
+
+async def test_official_success_examples_match_published_output_schemas() -> None:
+    settings = Settings(
+        _env_file=None,  # pyright: ignore[reportCallIssue]
+        client_id="test",
+        client_secret=SecretStr("test"),
+        enable_trading=True,
+        validate_output=True,
+        cache_db_path=None,
+    )
+
+    def no_network(request: httpx2.Request) -> httpx2.Response:
+        raise AssertionError(
+            f"Schema inspection must not send requests: {request.method}"
+        )
+
+    async with (
+        httpx2.AsyncClient(
+            base_url=BASE, transport=httpx2.MockTransport(no_network)
+        ) as http,
+        Client(build_server(settings, client=http)) as client,
+    ):
+        tools = {tool.name: tool for tool in await client.list_tools()}
+
+    official = json.loads(_packaged_spec_path().read_bytes())
+    for path in official["paths"].values():
+        for method, operation in path.items():
+            if method not in HTTP_METHODS:
+                continue
+            name = operation["operationId"]
+            if name == "issueOAuth2Token":
+                continue
+            tool = tools[name]
+            for status, response in operation["responses"].items():
+                if not status.startswith("2"):
+                    continue
+                media = response.get("content", {}).get("application/json")
+                if media is None:  # e.g. HTTP 204 has no JSON envelope
+                    continue
+                schema = tool.output_schema
+                assert schema is not None, (name, status)
+                validator = Draft202012Validator(schema)
+                examples = [
+                    (label, value["value"])
+                    for label, value in media.get("examples", {}).items()
+                ]
+                if "example" in media:
+                    examples.append(("example", media["example"]))
+                assert examples, (name, status)
+                for label, payload in examples:
+                    wire = (
+                        {"result": payload}
+                        if schema.get("x-fastmcp-wrap-result")
+                        else payload
+                    )
+                    error = next(validator.iter_errors(wire), None)
+                    assert error is None, (name, status, label, error)
 
 
 async def test_list_stocks_filters_and_response() -> None:
